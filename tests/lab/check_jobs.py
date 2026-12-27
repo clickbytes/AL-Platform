@@ -49,14 +49,18 @@ def job_command(key, sha, code, delay):
             "--expected-sha", sha, "--delay-ms", str(delay), "--exit-code", str(code)]
 
 
-def expect_start(child, key, sha):
+def next_record(child):
     records = Queue()
     reader = Thread(target=lambda: records.put(child.stdout.readline()), daemon=True)
     reader.start()
     try:
-        first = json.loads(records.get(timeout=20))
+        return json.loads(records.get(timeout=20))
     except Empty as error:
-        raise RuntimeError("job start timed out") from error
+        raise RuntimeError("job record timed out") from error
+
+
+def expect_start(child, key, sha):
+    first = next_record(child)
     require(first == {"phase": "started", "runId": key, "sha": sha}, "incorrect job identity")
 
 

@@ -59,7 +59,10 @@ The check refuses to run as root or with an interface other than loopback. It cr
 
 The real HAPI job supervisor starts the fixture. The fixture waits for the driver to confirm the running meter, then finishes with exit code 23. The driver checks the failed meter, stops the runner, verifies the process has exited and checks the failed meter again after restarting the hub. An online listing can lag process exit. Recheck the target before dispatch. No model, phone, relay or push service participates.
 
-Append `--measure-offline` to the Python command to poll the online list once per second after the runner PID disappears. The test stops waiting after 90 seconds. Record the first offline sample as a measurement for that environment. Do not rely on a fixed timeout when choosing a machine.
+Two optional flags exercise separate failure modes.
+
+- `--finish-offline` stops the hub while the job is running. The driver releases the child and reads its final JSON record before restarting the hub. The supervisor must report the original exit code and the hub must eventually retain the failure. This tests a brief hub outage with the supervisor still alive. It does not simulate a host reboot.
+- `--measure-offline` polls the online list once per second after the runner PID disappears. The test stops waiting after 90 seconds. Record the first offline sample as a measurement for that environment. Do not rely on a fixed timeout when choosing a machine.
 
 The scripts remove successful run directories. Treat a retained HAPI profile as sensitive. Inspect it only inside the isolated guest, verify the runner and hub have stopped and reset the guest before reusing it for another controller. Never publish raw settings or logs.
 

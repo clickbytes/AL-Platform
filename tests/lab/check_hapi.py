@@ -13,7 +13,7 @@ import tempfile
 import time
 from urllib.request import Request, urlopen
 
-from check_jobs import expect_start, job_command, make_checkout, require
+from check_jobs import expect_start, job_command, make_checkout, next_record, require
 
 URL = "http://127.0.0.1:33661"
 QUIET = dict(stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -52,12 +52,15 @@ class Hub:
             return False
 
     def __enter__(self):
+        self.start()
+        return self
+
+    def start(self):
         self.process = subprocess.Popen(
             ["hapi", "hub"], cwd=self.base, env=self.env, stdout=subprocess.DEVNULL, **QUIET)
         try:
             wait_for(self.alive)
             self.jwt = request("/api/auth", self.secret, {"accessToken": self.secret})["token"]
-            return self
         except BaseException:
             self.stop()
             raise
@@ -122,7 +125,18 @@ class Hub:
         row = self.cli("job", "list", session)
         require("late-test" in row and f"· {expected} ·" in row, f"meter missing {expected}")
 
-    def check_late_failure(self, session, path, sha):
+    def finish_during_outage(self, child, signal):
+        self.stop()
+        try:
+            signal.touch(exist_ok=False)
+            result = next_record(child)
+            require(result["phase"] == "finished", "no result while hub offline")
+            print("job finished with the hub offline")
+            return result
+        finally:
+            self.start()
+
+    def check_late_failure(self, session, path, sha, finish_offline):
         args = ["hapi", "job", "run", session, "late-test", "--label", "fixture",
                 "--progress", "unknown", "--", *job_command("late-test", sha, 23, 1500),
                 "--wait-for-release"]
@@ -133,14 +147,19 @@ class Hub:
                 self.check_meter(session, "running")
                 require(child.poll() is None, "child finished before synthetic readiness")
                 print("synthetic-ready meter=running", flush=True)
-                (path / ".al-lab-release").touch(exist_ok=False)
+                signal = path / ".al-lab-release"
+                records = []
+                if finish_offline:
+                    records.append(self.finish_during_outage(child, signal))
+                else:
+                    signal.touch(exist_ok=False)
                 rest, _ = child.communicate(timeout=15)
             finally:
                 if child.poll() is None:
                     child.kill()
                     child.wait()
         # HAPI appends a human-readable summary after the fixture's JSON record.
-        records = [json.loads(line) for line in rest.splitlines() if line.startswith("{")]
+        records.extend(json.loads(line) for line in rest.splitlines() if line.startswith("{"))
         require(child.returncode == 23 and records == [{
             "phase": "finished", "runId": "late-test", "sha": sha, "exitCode": 23
         }], "job result mismatch")
@@ -150,6 +169,8 @@ class Hub:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--finish-offline", action="store_true",
+                        help="Stop the hub until the child emits its final result")
     parser.add_argument("--measure-offline", action="store_true",
                         help="Poll for removal of the stopped runner for up to 90 seconds")
     args = parser.parse_args()
@@ -167,7 +188,7 @@ def main():
                 hub.cli("runner", "start", "--workspace-root", str(root))
                 machine = hub.check_root(root)
                 session = hub.synthetic_session(path, machine)
-                hub.check_late_failure(session, path, sha)
+                hub.check_late_failure(session, path, sha, args.finish_offline)
             finally:
                 failure = sys.exception()
                 try:
