@@ -83,7 +83,7 @@ public final class HandoffActivity extends Activity {
             return;
         }
 
-        sent = getSharedPreferences("handoff-lab", MODE_PRIVATE);
+        sent = getSharedPreferences(LabApi.deploymentStore("handoff-lab"), MODE_PRIVATE);
         attempted = sent.getBoolean(selection.operationId(), false);
         target.setText("Project: " + selection.project() + "\nMachine role: " + selection.role()
                 + "\nRevision: " + selection.sha() + "\nSession: " + selection.sessionId());

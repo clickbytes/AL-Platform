@@ -53,7 +53,7 @@ public final class JobLinkActivity extends Activity {
         super.onResume();
         int request = ++generation;
         display("Verifying access…");
-        SharedPreferences local = getSharedPreferences("lab", MODE_PRIVATE);
+        SharedPreferences local = getSharedPreferences(LabApi.deploymentStore("lab"), MODE_PRIVATE);
         String ticket = local.getString("ticket", null);
         String saved = local.getString("binding", null);
         if (local.getBoolean("denied", false) || ticket == null || saved == null) {

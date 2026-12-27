@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         createContent();
-        state = getSharedPreferences("lab", MODE_PRIVATE);
+        state = getSharedPreferences(LabApi.deploymentStore("lab"), MODE_PRIVATE);
         if (state.getBoolean("denied", false)) {
             screen("AL Lab", "Access denied", null, null);
             return;

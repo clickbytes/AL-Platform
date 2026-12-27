@@ -53,10 +53,10 @@ public final class InboxActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         createContent();
-        String scope = "inbox-lab";
+        String scope = LabApi.deploymentStore("inbox-lab");
         boolean jobView = getIntent().getBooleanExtra("jobView", false);
         if (jobView) {
-            SharedPreferences job = getSharedPreferences("lab", MODE_PRIVATE);
+            SharedPreferences job = getSharedPreferences(LabApi.deploymentStore("lab"), MODE_PRIVATE);
             String ticket = getIntent().getStringExtra(TICKET);
             if (ticket == null || !ticket.equals(job.getString(TICKET, null)) || job.getBoolean("denied", false)) {
                 show("Access denied", false);

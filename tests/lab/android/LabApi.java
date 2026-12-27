@@ -18,7 +18,7 @@ import org.json.JSONObject;
 final class LabApi {
     static final class AccessDenied extends IOException {}
     static final class InboxGap extends IOException {}
-    static final String DEFAULT_ENDPOINT = "http://127.0.0.1:38765";
+    static final String DEFAULT_ENDPOINT = LabDeployment.API_ORIGIN;
     private static final int TIMEOUT_MS = 5000;
     private static final int COMPLETION_TIMEOUT_MS = 26000;
     private static final int RESPONSE_LIMIT = 8192;
@@ -66,6 +66,10 @@ final class LabApi {
     record VoiceResponse(int code, JSONObject body) {}
     record FollowupResponse(int code, JSONObject body) {}
 
+    static String deploymentStore(String name) {
+        return name + "-" + scopeKey(DEFAULT_ENDPOINT, "");
+    }
+
     static String scopeKey(String endpoint, String ticket) {
         try {
             byte[] input = (endpoint + "\n" + ticket).getBytes(StandardCharsets.UTF_8);
@@ -81,12 +85,15 @@ final class LabApi {
     }
 
     LabApi(String ticket, String endpoint) {
-        if (!endpoint.matches("http://127\\.0\\.0\\.1:[0-9]{1,5}")) {
-            throw new IllegalArgumentException("Invalid lab endpoint");
-        }
-        int port = Integer.parseInt(endpoint.substring(endpoint.lastIndexOf(':') + 1));
-        if (port == 0 || port > 65535) {
-            throw new IllegalArgumentException("Invalid lab endpoint port");
+        if (!DEFAULT_ENDPOINT.equals(endpoint)) {
+            if (!DEFAULT_ENDPOINT.startsWith("http://127.0.0.1:")
+                    || !endpoint.matches("http://127\\.0\\.0\\.1:[0-9]{1,5}")) {
+                throw new IllegalArgumentException("Invalid lab endpoint");
+            }
+            int port = Integer.parseInt(endpoint.substring(endpoint.lastIndexOf(':') + 1));
+            if (port == 0 || port > 65535) {
+                throw new IllegalArgumentException("Invalid lab endpoint port");
+            }
         }
         this.ticket = ticket;
         this.endpoint = endpoint;

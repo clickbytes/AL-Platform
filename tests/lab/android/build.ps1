@@ -1,9 +1,23 @@
 param(
     [Parameter(Mandatory)][string] $Sdk,
-    [Parameter(Mandatory)][string] $OutDir
+    [Parameter(Mandatory)][string] $OutDir,
+    [string] $PrivateApiOrigin
 )
 
 $ErrorActionPreference = 'Stop'
+$apiOrigin = 'http://127.0.0.1:38765'
+if ($PSBoundParameters.ContainsKey('PrivateApiOrigin')) {
+    # Only emit an HTTPS origin into Java source. Exclude credentials and path/query fragments.
+    if ($PrivateApiOrigin -cnotmatch '\Ahttps://[a-zA-Z0-9.-]+(:[0-9]{1,5})?\z' -or
+        ![Uri]::IsWellFormedUriString($PrivateApiOrigin, [UriKind]::Absolute)) {
+        throw 'PrivateApiOrigin must be an HTTPS origin with a DNS name or IPv4 address and optional port.'
+    }
+    $origin = [Uri]$PrivateApiOrigin
+    if ($origin.Port -lt 1 -or $origin.Port -gt 65535) {
+        throw 'PrivateApiOrigin requires a valid port.'
+    }
+    $apiOrigin = $origin.GetLeftPart([UriPartial]::Authority)
+}
 $sdkRoot = (Resolve-Path -LiteralPath $Sdk).Path
 $toolDir = Join-Path $sdkRoot 'build-tools/36.0.0'
 $androidJar = Join-Path $sdkRoot 'platforms/android-36/android.jar'
@@ -38,7 +52,15 @@ $aligned = Join-Path $work 'aligned.apk'
 $signed = Join-Path $work 'signed.apk'
 $apk = Join-Path $out 'al-mobile-lab.apk'
 $key = Join-Path $out 'lab-signing.p12'
+$originSource = Join-Path $work 'LabDeployment.java'
+Set-Content -LiteralPath $originSource -Encoding utf8NoBOM -Value @"
+package dev.al.lab;
+final class LabDeployment {
+    static final String API_ORIGIN = "$apiOrigin";
+}
+"@
 $sources = @(
+    $originSource,
     (Join-Path $PSScriptRoot 'LabApi.java'),
     (Join-Path $PSScriptRoot 'MainActivity.java'),
     (Join-Path $PSScriptRoot 'InboxActivity.java'),
@@ -50,6 +72,10 @@ $sources = @(
 
 Invoke-BuildTool (Join-Path $toolDir 'aapt2.exe') link -I $androidJar --manifest $manifest -o $unsigned
 Invoke-BuildTool (Join-Path $jdkBin 'javac.exe') --release 17 -encoding UTF-8 -classpath $androidJar -d $classes @sources
+$testClasses = Join-Path $work 'test-classes'
+$testClasspath = "$classes;$androidJar"
+Invoke-BuildTool (Join-Path $jdkBin 'javac.exe') --release 17 -classpath $testClasspath -d $testClasses (Join-Path $PSScriptRoot 'tests/DeploymentOriginTest.java')
+Invoke-BuildTool (Join-Path $jdkBin 'java.exe') -classpath "$testClasses;$testClasspath" dev.al.lab.DeploymentOriginTest
 Invoke-BuildTool (Join-Path $jdkBin 'jar.exe') --create --file $bytecode -C $classes .
 Invoke-BuildTool (Join-Path $toolDir 'd8.bat') --min-api 36 --lib $androidJar --output $work $bytecode
 Invoke-BuildTool (Join-Path $jdkBin 'jar.exe') --update --file $unsigned -C $work classes.dex
