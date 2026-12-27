@@ -12,13 +12,20 @@ import sys
 import tempfile
 
 from check_hapi import Hub, QUIET
-from check_jobs import expect_start, job_command, make_checkout, require
+from check_jobs import expect_start, fixture_origin, job_command, make_checkout, require
+from checkout_gate import verify_checkout
+from project_target import resolve_target
 
 
-def execute(hub, session, path, operation, sha):
+RUNNER_MACHINES = {"AL-Platform-Lab": "ubuntu-lab"}
+
+
+def execute(hub, session, path, target, runner_machine, operation):
+    sha = target["sha"]
     args = ["hapi", "job", "run", session, "late-test", "--label", "fixture",
             "--progress", "unknown", "--", *job_command(operation, sha, 23, 1000),
             "--wait-for-release"]
+    path = verify_checkout(target, runner_machine, path)
     with subprocess.Popen(args, cwd=path, env=hub.env, stdout=subprocess.PIPE,
                           text=True, **QUIET) as child:
         try:
@@ -43,23 +50,31 @@ def execute(hub, session, path, operation, sha):
     return records[0]
 
 
-def run(operation, sha):
+def run(operation, sha, project, requested_machine):
     require(sys.platform == "linux" and os.geteuid() != 0, "use the dedicated guest user")
     require([name for _, name in socket.if_nameindex()] == ["lo"], "loopback only")
     require(re.fullmatch("[0-9a-f]{32}", operation), "invalid operation")
+    runner_machine = RUNNER_MACHINES.get(os.environ.get("WSL_DISTRO_NAME"))
     base = Path(tempfile.mkdtemp(prefix="al-mobile-"))
     try:
         root = base / "projects"
-        path, actual = make_checkout(root, "first")
-        require(sha == actual, "unapproved revision")
+        path, _ = make_checkout(root, "first")
+        _, standby_sha = make_checkout(root, "second")
+        target = resolve_target([
+            dict(project="demo", role="linux-tests", machine="ubuntu-lab", online=True,
+                 path=str(root / "first" / "demo"), repo=fixture_origin("first"), sha=sha),
+            dict(project="demo", role="linux-tests", machine="ubuntu-standby", online=False,
+                 path=str(root / "second" / "demo"), repo=fixture_origin("second"), sha=standby_sha),
+        ], project, "linux-tests", requested_machine)
+        path = verify_checkout(target, runner_machine, path)
         hub = Hub(base)
         require(hub.cli("--version").strip().endswith(" 0.37.5"), "requires HAPI 0.37.5")
         with hub:
             try:
                 hub.cli("runner", "start", "--workspace-root", str(root))
-                machine = hub.check_root(root)
-                session = hub.synthetic_session(path, machine)
-                result = execute(hub, session, path, operation, sha)
+                hapi_machine = hub.check_root(root)
+                session = hub.synthetic_session(path, hapi_machine)
+                result = execute(hub, session, path, target, runner_machine, operation)
             finally:
                 hub.stop_runner(False)
     except BaseException:

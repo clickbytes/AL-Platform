@@ -20,6 +20,10 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def fixture_origin(label):
+    return f"https://example.invalid/al-lab/{label}.git"
+
+
 def make_checkout(root, label):
     path = root / label / "demo"
     path.mkdir(parents=True)
@@ -34,6 +38,7 @@ def make_checkout(root, label):
         ).stdout
 
     invoke("init", "--quiet", "--initial-branch=main")
+    invoke("config", "--local", "remote.origin.url", fixture_origin(label))
     # Synthetic empty commits give identical directory names distinct, reproducible IDs.
     stream = (
         "commit refs/heads/main\n"
