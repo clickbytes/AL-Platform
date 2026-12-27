@@ -233,6 +233,7 @@ from pathlib import Path
 from threading import Event
 from check_android_push import publish
 from check_android_voice import VoiceWorker, targets
+from check_jobs import retry_readonly
 from mobile_bridge import Bridge
 from ntfy.isolated import Server
 from ntfy.outbox import Outbox
@@ -297,7 +298,7 @@ with Server(os.environ["NTFY_EXE"], work) as push, Bridge(
         api.inbox.revoke("phone", "demo")
         api.ticket = secrets.token_hex(16)
         ready.unlink(missing_ok=True)
-shutil.rmtree(work)
+shutil.rmtree(work, onexc=retry_readonly)
 '@
 ```
 

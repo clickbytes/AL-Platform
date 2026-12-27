@@ -12,7 +12,7 @@ def _git_output(path, *args):
     environment = {key: value for key, value in os.environ.items()
                    if not key.upper().startswith("GIT_")}
     environment.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
-    result = subprocess.run([*git, *args], cwd=path, env=environment,
+    result = subprocess.run([*git, *args], cwd=path, env=environment, stdin=subprocess.DEVNULL,
                             capture_output=True, check=True, timeout=15)
     return os.fsdecode(result.stdout)
 

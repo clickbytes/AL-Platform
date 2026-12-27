@@ -36,7 +36,7 @@ class VoiceWorker:
         started()
         self.starts.append(operation)
         result = subprocess.run(job_command(operation, binding["sha"], 23, 100), cwd=root,
-                                capture_output=True, timeout=15)
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
         observations = [json.loads(line) for line in result.stdout.splitlines()]
         expected = dict(runId=operation, sha=binding["sha"])
         require(result.returncode == 23 and observations == [

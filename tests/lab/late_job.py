@@ -37,7 +37,7 @@ def current_revision():
             del environment[key]
     try:
         result = subprocess.run(
-            command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            command, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             check=True, timeout=15,
         )
     except (OSError, subprocess.SubprocessError):

@@ -4,12 +4,18 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import http.client
 import json
+import os
+from pathlib import Path
 import secrets
+import shutil
+import subprocess
+import sys
 import tempfile
 from threading import Event
 import unittest
 
 from mobile_bridge import Bridge
+from check_jobs import retry_readonly
 from voice.fixtures import targets
 
 
@@ -41,6 +47,52 @@ def _post(bridge, route, payload, *, ticket=None):
 
 
 class VoiceHttpTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "The fixed Windows voice worker requires Windows")
+    def test_fixed_child_completes_while_host_command_pipe_stays_open(self):
+        from android.avd.job import Job
+
+        probe = """
+from pathlib import Path
+import sys
+from threading import Thread
+from check_android_voice import VoiceWorker
+if sys.stdin.readline().strip() != "start":
+    raise SystemExit(2)
+worker = VoiceWorker(Path(sys.argv[1]))
+binding = {key: worker.target[key] for key in ("project", "machine", "sha")}
+binding["operationId"] = "1" * 32
+def confirm():
+    if worker(binding, lambda: None) == 23 and worker.starts == [binding["operationId"]]:
+        print("completed", flush=True)
+thread = Thread(target=confirm)
+thread.start()
+try:
+    input()
+except EOFError:
+    pass
+thread.join()
+"""
+        temp = Path(tempfile.mkdtemp(prefix="voice-command-pipe-"))
+        try:
+            with closing(Job("Local\\AL-VoicePipe-" + secrets.token_hex(16), owner=True)) as job, subprocess.Popen(
+                [sys.executable, "-B", "-c", probe, str(temp)], cwd=Path(__file__).parent,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            ) as child, ThreadPoolExecutor(max_workers=1) as reader:
+                try:
+                    job.assign(child.pid)
+                    child.stdin.write(b"start\n")
+                    child.stdin.flush()
+                    completed = reader.submit(child.stdout.readline)
+                    self.assertEqual(completed.result(timeout=45).strip(), b"completed")
+                    child.stdin.close()
+                    self.assertEqual(child.wait(timeout=20), 0)
+                finally:
+                    job.stop()
+        except BaseException:
+            print(f"Private diagnostic folder retained at {temp}", file=sys.stderr)
+            raise
+        shutil.rmtree(temp, onexc=retry_readonly)
+
     def test_voice_route_requires_explicit_opt_in(self):
         with tempfile.TemporaryDirectory(prefix="voice-http-") as temp:
             with Bridge(temp, _never_dispatch) as bridge:

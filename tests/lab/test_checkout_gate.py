@@ -1,6 +1,6 @@
 """Verify that the runner rejects changed Git targets before creating a child."""
 
-from contextlib import contextmanager
+from contextlib import chdir, contextmanager
 import json
 import os
 from pathlib import Path
@@ -9,9 +9,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from check_jobs import make_checkout, retry_readonly
 from checkout_gate import verify_checkout
+from late_job import current_revision
 
 
 ORIGIN = "https://example.invalid/al-lab/verified.git"
@@ -86,6 +88,13 @@ def trial():
 
 
 class CheckoutGateTest(unittest.TestCase):
+    def test_metadata_commands_do_not_inherit_the_host_command_stream(self):
+        with trial() as fixture, chdir(fixture.path), patch.object(subprocess, "run", wraps=subprocess.run) as probe:
+            self.assertEqual(verify_checkout(fixture.binding, MACHINE, fixture.path), fixture.path.resolve())
+            self.assertEqual(current_revision(), fixture.binding["sha"])
+            for invocation in probe.call_args_list:
+                self.assertEqual(invocation.kwargs.get("stdin"), subprocess.DEVNULL)
+
     def test_selected_target_launches_once_and_child_observes_its_checkout(self):
         with trial() as fixture:
             self.assertEqual(fixture.dispatch(), fixture.path.resolve())
