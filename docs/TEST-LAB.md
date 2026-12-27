@@ -1,0 +1,113 @@
+# Isolated test lab
+
+Use this guide to evaluate [remote project workflows](REMOTE-WORK.md) without opening application windows on the operator's desktop. It describes a reference setup. This repository does not provision guests, install agents, enroll a phone or enable remote access.
+
+## Choose where to run a check
+
+| Environment | What belongs here | What it can establish |
+| --- | --- | --- |
+| Headless test process | Unit tests, protocol checks, synthetic events and disposable Git fixtures | Behavior without desktop interaction |
+| Windows 11 x64 VM | Native AL Desktop, SessionHost, ConPTY, Native AOT package, DPI and window recovery | User-visible behavior inside the guest, including focus and layout |
+| Ubuntu VM without a desktop | A hub, Linux runner, CLI agents, test jobs and network endpoints | Routing, isolation, exit status, service restart and Linux tooling |
+| Android Virtual Device (AVD) | Client navigation, event links, permissions, idle mode and reconnect | Repeatable Android behavior on the selected emulator image |
+| Physical Android phone | Locked-screen delivery, microphone, Polish speech, battery policy and Wi-Fi to cellular handoff | Behavior on that device, app build, carrier and power setting |
+
+The Windows and Ubuntu guests are separate VMs. Run a hardware-accelerated AVD directly on a compatible physical host. It can be a different computer. Android documents [limits on running an accelerated emulator inside another VM](https://developer.android.com/studio/run/emulator-acceleration). If a compatible host is unavailable, use a physical device and record the coverage gap.
+
+### Keep the operator desktop quiet
+
+- Start with headless checks. Native UI probes belong in a dedicated guest desktop even when the VM runs in the background. Hiding a process window does not isolate focus, keyboard, clipboard or prompts.
+- Start the VM without opening its viewer. Run UI automation in an interactive test account inside the guest. Keep the guest desktop available to the test. A non-interactive service can coordinate the run but cannot stand in for that desktop.
+- Verify that closing the viewer leaves the guest display available. If a disconnect locks the guest or removes its display, stop and mark the UI case blocked. Never fall back to the operator's session.
+- Use background job output for progress. Keep guest console viewers, RDP clients, emulator windows and foreground computer-control tools off the operator desktop. Capture diagnostics inside the guest only.
+
+## Prepare a repeatable baseline
+
+1. **Identify the build.** Record the platform SHA, recursive submodule pins, OS image and tool versions. Identify a candidate branch SHA separately. An AL feature branch is not included just because it has been pushed.
+2. **Isolate data.** Use disposable accounts, synthetic repositories and per-run storage outside source checkouts. Separate temporary output, caches, VM disks and emulator data from production profiles. Allocate build and staging paths using the machine's build policy. Disable host drive, clipboard and credential sharing by default.
+3. **Limit reach.** Use a private test network. Allow only the services required by the scenario. Check denial from an unenrolled client. Avoid public inbound listeners. Keep untrusted pull request code away from persistent hosts and credentials. See [GitHub runner isolation](https://docs.github.com/en/actions/reference/security/secure-use).
+4. **Capture a clean baseline.** Install required tools, record image versions and verify the guest boots. Take a named checkpoint before adding tokens, pairing devices or starting agents. Use independent instances for concurrent scenarios. Clean checkpoints are for repeatability. Keep durable evidence separately. See [Hyper-V checkpoint semantics](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/checkpoints) when using Hyper-V.
+5. **Create identities after restore.** Give each running guest its own machine identity and scoped test credentials. Confirm the selected host, user and checkout from inside the guest. Synchronize clocks before comparing delivery timestamps. A rollback must not resurrect access that was revoked externally.
+
+Use the same synthetic repositories, revisions, prompts and job outcomes for each candidate. Run only one candidate controller at a time. Restore the baseline between candidates. Exercise a provider's existing mobile flow as a point of comparison and measure the number of manual steps needed.
+
+## Windows desktop and live sessions
+
+Follow the pinned component's `components/terminal/tests/README.md` and `components/terminal/docs/guides/build.md` for current build and test commands. Use the same package for Desktop and SessionHost. Run protocol probes separately from native window checks.
+
+| Action in the guest | Observe |
+| --- | --- |
+| Start a shell, emit numbered lines and detach its last view | The host keeps the process. Reattach and compare host generation, session ID, PID, start time and available history. |
+| Open a second view, transfer control and send delayed input from the old writer | Only the current writer can type or resize. An observer cannot change terminal dimensions. |
+| Request terminal termination through AL while the shell and a controlled descendant are alive | Record both process exits, list removal, close reply, cleanup completion and capacity release separately. Verify shutdown waits for cleanup and unrelated terminals remain usable before shutdown. |
+| Stop the disposable host and restore the workspace | Distinguish stale layout from a live process. Record the missing-session message and whether a replacement requires consent. No implicit command replay. |
+| Repeat at a second display scale and with the viewer closed | Check focus, clipping, notices and screenshots captured in the guest. Confirm no UI appeared on the operator desktop. |
+
+Keep host-protocol results and screen observations separate. Link findings to [terminal close](https://github.com/clickbytes/AL/issues/123), [reconnect](https://github.com/clickbytes/AL/issues/147), [host recovery](https://github.com/clickbytes/AL/issues/149) or [clean installation](https://github.com/clickbytes/AL/issues/178) as appropriate.
+
+## Ubuntu and multi-machine routing
+
+A Linux runner can execute a candidate's own tools independently of a native AL Linux host. The pinned AL runtime targets Windows.
+
+1. Prepare two fixtures with the same display name, different remote identities and distinguishable commits. Map one to the Windows guest and one to Ubuntu. Use a harmless test job that writes the run ID and revision to its own output.
+2. Start the job from an authorized client. Check the effective OS user, target, checkout and revision on the executing host. Try an ambiguous alias and a path outside the allowed root. Both requests should stop before launch.
+3. Let an agent finish its reply while the child job still runs. Force the job to fail. Check the phone records the failed attempt and never labels the earlier agent reply a passing test.
+4. Disconnect the client after dispatch. Reconnect and retrieve the original operation. Verify a single execution. Repeat with the target offline and a second eligible machine online. Confirm the system does not silently redirect the write.
+5. For a Git operation, use local fixtures first. Create an empty child, add a seeded child, repeat the add, advance the child branch and check a fresh recursive clone. Simulate an unavailable child remote and restore it. Record the exact gitlink, staged paths and recoverable state. Live GitHub permission tests require a separately scoped fixture.
+
+## Android and notification delivery
+
+Use a disposable AVD profile on a physical test machine with its data and caches in the test storage area. For Firebase messaging, select an image with [Google APIs and suitable Play services](https://firebase.google.com/docs/cloud-messaging/android/client). Use a client build with working push registration. A private build can require different credentials from a store build.
+
+For a preconfigured AVD named `AL_Test`, the [Android emulator command line](https://developer.android.com/studio/run/emulator-commandline) supports a background launch without a graphical window.
+
+```sh
+emulator @AL_Test -no-window -no-snapshot
+```
+
+The snapshot flag disables Quick Boot loading and saving. Writable app data can still persist. Use a fresh test profile or restore the prepared baseline between trials. Identify the correct emulator serial with `adb devices`. Always target that serial explicitly.
+
+### Delivery matrix
+
+| Condition | What to check |
+| --- | --- |
+| Phone app open, then backgrounded | Repeat each case with the desktop active, hidden and disconnected. Record in-app delivery, desktop suppression and phone push separately. |
+| Screen locked and device idle | Identify delays or missing alerts. No prompt text, repository name, path or credentials on the lock screen. |
+| Network unavailable for 15 minutes | Check the durable inbox after reconnect. Record late and duplicate pushes separately. |
+| Wi-Fi changes to cellular on a real phone | Refresh the original run and writer state before a reply. Never resend on an unknown acknowledgement. |
+| User answers elsewhere or revokes the phone | Old approvals are rejected, cached remote details lock and the running job survives. |
+| App force-stopped, then manually reopened | Measure catch-up after reopening separately from background delivery. |
+
+For a controlled idle check, turn the emulator screen off, replace `SERIAL` with its verified identifier and use the [Android Doze test procedure](https://developer.android.com/training/monitoring-device-state/doze-standby). Keep a second control shell available for cleanup.
+
+```sh
+adb -s SERIAL shell dumpsys battery unplug
+adb -s SERIAL shell dumpsys deviceidle force-idle
+```
+
+Trigger the test event from the job host. Always leave forced idle and restore battery reporting, including after a failed test.
+
+```sh
+adb -s SERIAL shell dumpsys deviceidle unforce
+adb -s SERIAL shell dumpsys battery reset
+```
+
+### Polish dictation fixtures
+
+Use synthetic project names and check the editable transcript against the resolved action. Record corrected identifiers separately from general transcription errors.
+
+| Spoken example | Expected interpretation |
+| --- | --- |
+| „Wznów Alpha na laptopie z Ubuntu.” | Ask which Alpha when two authorized targets match. |
+| „Po udanych testach Linuksa zleć przegląd. Nie scalaj zmian.” | Wait for the correct revision and attempt. Review only. |
+| „Dodaj AL-Notify jako submoduł w components/notify.” | Show the repository, visibility and path. Resolve create versus reuse. Cancel without writes. |
+
+## Collect evidence and reset
+
+Record the build, target role, client and provider versions, test condition, event type, host event time, phone display time, action outcome and source revision. Separate online latency from reconnect catch-up. Include sample counts, missed or duplicate alerts, wrong targets, duplicate executions and cases that could not be exercised. A screen recording cannot prove which revision ran. A successful process exit cannot prove notification delivery.
+
+For Android, include the API level, system image build, Play services version if present, app distribution and delivery channel (for example, store build with FCM or self-hosted WebSocket). Record the battery policy and network path, such as Wi-Fi through a relay or cellular through a private network. Avoid identifying the subscriber or device.
+
+Put sanitized results in the [lab epic](https://github.com/clickbytes/AL-Platform/issues/8) and its [Windows](https://github.com/clickbytes/AL-Platform/issues/9), [Ubuntu](https://github.com/clickbytes/AL-Platform/issues/10) and [Android](https://github.com/clickbytes/AL-Platform/issues/11) issues. Keep private captures, audio, secrets, device IDs and raw terminal output out of public reports.
+
+Stop only test-owned processes. Revoke test pairings and credentials at the source, remove temporary network grants and reconcile external writes before reverting a guest. After success remove disposable output. On failure retain the isolated diagnostic directory and report its location privately. Confirm a fresh start has no prior sessions, live tokens or pending actions.

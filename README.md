@@ -6,22 +6,26 @@ An integration workspace for [AL’s Terminal](https://github.com/clickbytes/AL)
 
 ## How the pieces fit together
 
-Imagine a build fails while you are away from your desk. From a phone, you open the issue, see which revision failed and find the agent that ran the test. Before sending a prompt, you check the machine and take control of the live session. Back at your desk, you can inspect the same work in a different layout.
+Imagine leaving home while two machines run checks. Your phone tells you that the Windows build passed and the Linux tests failed. You open the failing run and dictate "Fix the failing test, rerun it on Linux and send me the draft PR." The phone shows the project, machine and revision before you send. Back at your desk, you can inspect the changes in the terminal.
 
-The proposed design separates three questions.
+The terminal remains a complete local application. Projects, workspaces, panes, agent profiles and local session management belong to AL. Optional integrations connect work across devices. A network outage must leave local terminal work usable.
 
 | Question | Where to look |
 | --- | --- |
 | What work is this, and what evidence supports it? | [Issue, documentation and test evidence](docs/ARCHITECTURE.md#follow-an-issue-to-a-test-result) |
 | Which process is still running? | [Sessions and workspace views](docs/ARCHITECTURE.md#sessions-and-workspace-views) |
 | Who can act on it now? | [Device handoff and recovery](docs/ARCHITECTURE.md#device-handoff-and-recovery) |
+| How would a voice request become a reviewed change? | [Remote project workflows](docs/REMOTE-WORK.md) |
+| Where can GUI tests run without disturbing the operator? | [Isolated test lab](docs/TEST-LAB.md) |
+
+The [research summary](https://github.com/clickbytes/AL-Platform/issues/3#issuecomment-8123613790) compares existing tools for agents, notifications and automation. The [lab epic](https://github.com/clickbytes/AL-Platform/issues/8) tracks device verification. Neither the tools nor the guest images are bundled with this checkout.
 
 ## Get started
 
 ```sh
 git clone --recurse-submodules https://github.com/clickbytes/AL-Platform.git
 cd AL-Platform
-git submodule status
+git submodule status --recursive
 ```
 
 Already cloned without submodules? Run `git submodule update --init --recursive` from the root. A space before the commit hash means the checkout matches the recorded revision. A minus means it needs initialization. A plus means the revision differs.

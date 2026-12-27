@@ -12,6 +12,51 @@ AL.Desktop draws the workspace through Avalonia and Skia. AL.SessionHost owns th
 
 The following scenarios describe design requirements. Only the local Windows runtime described above ships in the pinned component. A useful first view can assemble links to issues, documents and checks without running a remote service. Remote input is a separate capability.
 
+### Product boundaries
+
+| Boundary | Responsibility | Behavior when unavailable |
+| --- | --- | --- |
+| AL Terminal | Own local shells, rendering, input, tabs, splits, layouts, local projects, agent profiles, shortcuts, accessibility and localization. | No platform account, Git remote or remote daemon is required to open a local shell. Individual online tools can still require their own accounts. |
+| AL Platform | Connect an issue to a project, execution target, run, evidence and next action. Present these capabilities through optional views in the existing desktop. | Hide or disable unavailable actions. Keep the local workspace and processes alive. |
+| Personal lab | Group trusted devices, execution machines and allowed environments for one owner. A lab is a configuration of the platform. | A disconnected machine retains its local state. Other machines can run independent work. |
+| Integrations | Use the provider's own Git, CI, agent or notification service. Expose its actual capabilities and authorization scope. | Mark missing evidence as unknown and preserve links to the source. Never fall back to a broader permission. |
+
+The standalone AL repository must have no build dependency on AL-Platform. The parent can pin the terminal and compose optional integrations. A shared desktop is the design goal. Static registration means that copying a module directory into this checkout cannot add a runtime view. The distribution and isolation mechanism for additional views remains open.
+
+### Project and execution model
+
+An owner enrolls devices for access and assigns machines to projects for execution. One computer can play both roles. Device pairing alone grants no project operation. A project may use many machines, and a machine may serve several projects. A role such as "Linux tests" resolves to an approved target for a particular action.
+
+```mermaid
+flowchart LR
+    Project -->|groups| Repository
+    Project -->|allows| Target
+    Machine -->|provides| Environment
+    Target -->|selects| Environment
+    Target -->|selects| Checkout
+    Checkout -->|materializes| Repository
+    Issue -->|requests| Action
+    Action -->|bound to| Target
+    Action -->|starts| Run
+    Run -->|produces| Evidence
+    Evidence -->|references| Revision
+    Event -->|references| Run
+    Inbox -->|summarizes| Event
+```
+
+| Term | Scope and lifetime |
+| --- | --- |
+| Repository | A provider instance and stable repository ID. The canonical remote URL is used for fetching. A project can start locally with no remote. |
+| Environment | A specific execution context on a machine, such as native Windows, WSL, a VM or a container. Its OS user, tools and permissions matter. |
+| Checkout | One local copy or worktree with a machine-local path, HEAD and dirty state. Several checkouts can reference one repository. |
+| Target | An approved machine, environment and checkout for repository work. Revalidate it at dispatch. A scratch session can instead use an approved local folder. |
+| Job | A bounded command with an attempt ID, exit status and optional report. A retry creates a distinct attempt. |
+| Service | A long-lived process with health and explicit start/stop policy. A healthy service can outlive an agent run. |
+| Agent run | One invocation of a provider with a profile, permissions and optional conversation reference. An agent may start several jobs. |
+| Action | A requested operation with an ID, actor, target, parameters and validity conditions. The execution record survives a lost response. |
+
+A new target can fetch a published revision. Moving work that exists only on disk requires a separate, reviewed transfer. An existing process stays on its owning machine. See [remote project workflows](REMOTE-WORK.md) for dispatch, notification and Git behavior.
+
 ### Sessions and workspace views
 
 A developer opens an issue, reads the relevant architecture decision and attaches to an agent working on it. From a phone they can check a test result, inspect a change and send another prompt to that same agent. The host continues running the process while clients come and go.
@@ -20,7 +65,8 @@ A developer opens an issue, reads the relevant architecture decision and attache
 flowchart LR
     Project --> Workspace
     Workspace --> Window
-    Window --> Pane
+    Window --> Tab
+    Tab --> Pane
     Machine --> Host
     Host --> Session
     Pane -->|views| Session
@@ -39,7 +85,7 @@ A phone can show one session as a full-screen view while a laptop shows it besid
 | Object | Identity and lifetime |
 | --- | --- |
 | Project | A stable project ID groups repository references. A local checkout path belongs to one machine. |
-| Workspace | A saved arrangement of windows and panes for a project. A pane stores a reference to its target. |
+| Workspace | A saved arrangement of windows, tabs and panes for a project. Each device owns its layout. A pane stores a reference to its target. |
 | Live session | Machine ID, host generation and session ID together identify a live target. A PID or title alone can be reused. |
 | Agent run | A run ID links evidence to work. A completed run can remain visible after its session ends. |
 
@@ -89,7 +135,7 @@ flowchart LR
     Host --> Linux[Linux PTY]
 ```
 
-The gateway is a logical boundary on each host. Local use remains independent of remote services. Iroh is a candidate for encrypted direct connections and relay fallback. A separate Rust process could isolate transport failures from the session host. Browser connectivity and relay requirements need independent validation.
+The gateway is a proposed boundary for native AL session access. A provider client can already have its own agent channel outside this diagram. A private network can route traffic to an existing HTTPS service. It cannot grant an AL writer lease. Iroh is a candidate for encrypted direct connections and relay fallback if a custom transport is justified. A separate Rust process could isolate transport failures from the session host. Browser connectivity and relay requirements need independent validation.
 
 * Remote access starts disabled. Pair devices with an expiring single-use invitation and verify both identities. Authorize each operation on the host and disconnect revoked devices.
 * Expose a narrow remote protocol. Keep local IPC private. Separate observation, agent prompts, terminal input, file access and administration. An agent prompt may cause command execution.
@@ -114,5 +160,7 @@ Assume the laptop is typing and a paired phone opens the same session. Pairing e
 An agent-specific prompt or approval needs an adapter that binds the action to the intended run and request. Without that support, expose only the permitted terminal view. An approval for one request must never authorize the next request.
 
 ## Work ownership
+
+Use the [isolated lab guide](TEST-LAB.md) for repeatable comparisons. A candidate application, network route or terminal bridge needs evidence for the capability it claims. An agent chat working from a phone proves neither native terminal attachment nor reliable background delivery.
 
 Use a platform epic for outcomes spanning repositories. Attach component issues as native sub-issues and keep implementation discussion in the owning issue. GitHub Issues holds plans, acceptance criteria, experiment results and decisions about further work. Keep durable operating instructions and accepted architecture in Git.
