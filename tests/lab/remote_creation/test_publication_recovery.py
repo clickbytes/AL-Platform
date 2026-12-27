@@ -54,6 +54,46 @@ def recorded(root):
 
 
 class PublicationRecoveryTest(unittest.TestCase):
+    def test_publication_requires_independent_clone_and_preserves_local_branches(self):
+        with _scope() as root:
+            parent, remote, base = _parent(root)
+            child, pin = make_checkout(root, "child")
+            provider = LocalProvider(root / "provider")
+            creation = Creation(root / "creation.db", provider, APPROVAL.owner)
+            linked = root / "linked"
+            git(parent, "worktree", "add", "-b", "unrelated", str(linked), base)
+            for checkout in (linked, parent):
+                with self.assertRaisesRegex(ReviewRequired, "independent clone"):
+                    publish_component(creation, APPROVAL, checkout, remote, base, child, pin)
+            git(parent, "worktree", "remove", str(linked))
+            git(parent, "switch", "unrelated")
+            with self.assertRaisesRegex(ReviewRequired, "approved base or task branch"):
+                publish_component(creation, APPROVAL, parent, remote, base, child, pin)
+            self.assertIsNone(provider.by_name(APPROVAL.owner, APPROVAL.name))
+            self.assertEqual(git(parent, "ls-remote", "--refs", remote, TASK), "")
+
+            git(parent, "switch", "main")
+            candidate = publish_component(creation, APPROVAL, parent, remote, base, child, pin)
+            self.assertEqual(git(parent, "rev-parse", "HEAD"), candidate)
+            self.assertEqual(git(parent, "branch", "--show-current"), "")
+            self.assertEqual(git(parent, "rev-parse", "main"), base)
+            self.assertEqual(git(parent, "rev-parse", "unrelated"), base)
+
+    def test_replaced_child_directory_stops_recovery_before_either_push(self):
+        with _scope() as root:
+            parent, remote, base = _parent(root)
+            child, pin = make_checkout(root, "child")
+            self.assertEqual(crash(root, remote, base, pin, "before-first-ref"), 75)
+            creation = Creation(root / "creation.db", LocalProvider(root / "provider"), APPROVAL.owner)
+            repository = creation.resolve(APPROVAL)
+            destination = root / "provider" / f"repository-{repository.id}.git"
+            destination.rename(destination.with_name("previous.git"))
+            git(root, "init", "--bare", "--initial-branch=main", str(destination))
+            with self.assertRaisesRegex(ReviewRequired, "Child repository directory identity"):
+                publish_component(creation, APPROVAL, parent, remote, base, child, pin)
+            self.assertEqual(git(root, "ls-remote", "--refs", repository.remote), "")
+            self.assertEqual(git(root, "ls-remote", "--refs", remote), f"{base}\t{MAIN}")
+
     def test_two_parent_clones_share_one_exact_candidate(self):
         with _scope() as root:
             parent, remote, base = _parent(root)

@@ -105,6 +105,8 @@ For a dispatch test across machines, use the following procedure.
 
 The [OpenSSH transport probe](../tests/lab/ssh_transport/README.md) runs a fixed read-only command between disposable Linux network namespaces. Compare plain veth routing with the WireGuard tunnel variant. The latter checks three separate grants for the VPN peer, SSH login and project read. It takes the underlying link down and back up while keeping the host's network configuration outside the experiment.
 
+The [Iroh transport probes](../tests/lab/iroh_transport/README.md) use the same private topology. Stock sendme transfers a fixed result and fetches it again after reconnecting. Stock dumbpipe carries three reads on one established stream. A fixed project service checks the revision and the current application grant on every read. Both trials use direct connectivity on one physical host.
+
 For a GitHub-hosted dispatch, select the [manual workflow](../.github/workflows/lab-target.yml), a supported runner image, a fresh 32-digit lowercase hexadecimal operation ID and the full current `main` SHA. The runner fetches the public project, verifies the checkout and executes a fixed synthetic child. A successful record contains one observed start and the child's expected exit code 23. Check that the job received a runner and ran its verification step before interpreting the conclusion. Each dispatch is an independent attempt.
 
 The [official-client comparison](../tests/lab/check_provider_session.py) uses the already selected Codex login. Run `python -B tests/lab/check_provider_session.py --report <new-private-file.json>` in an isolated lab with Python 3.12+. It creates a synthetic conversation, waits for the first turn to finish with a separate child still alive, releases that child, observes its actual exit code, and resumes the same conversation from a fresh CLI process. The report distinguishes agent readiness, job exit and delivery to the local inbox. The provider may retain the synthetic conversation under the selected account.
@@ -120,6 +122,8 @@ The [Linux window probe](../tests/lab/linux_window/README.md) drives a real term
 ![Linux terminal control showing shell output after an external X11 resize](images/linux-terminal-window.png)
 
 On Linux with Python 3.11 or later run `python3 -B tests/lab/linux_pty/probe.py`. The probe starts a child under a PTY, changes its size before and during client detachment, reattaches to the same process, reads its buffered output and checks EOF, exit status and process cleanup.
+
+The [PTY restart check](../tests/lab/linux_pty/restart/README.md) launches a private Linux host and two independent client processes. It kills that host, starts a new generation at the same socket, then checks that stale requests write zero bytes to the new child. A valid request reaches the replacement PTY and its child exits with code 23.
 
 To check the managed engine, build `tests/lab/linux_pty/managed/ManagedVtProbe.csproj` with .NET 10. Set the MSBuild property `CorePath` to the absolute path of the pinned `Devolutions.Terminal.Core.dll` and direct all output to the lab disk with `--artifacts-path`. Copy the complete build output to a private Linux test directory. Run `python3 -B tests/lab/linux_pty/managed/run.py /path/to/dotnet /path/to/ManagedVtProbe.dll`. The driver feeds actual PTY bytes into the engine and checks the screen cells, cursor, resize and history.
 

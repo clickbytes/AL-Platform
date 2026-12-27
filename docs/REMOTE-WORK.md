@@ -1,6 +1,6 @@
 # Supervising a project away from the desk
 
-This is a proposed user experience for [AL Platform](../README.md). The current checkout provides the standalone Windows terminal. The examples describe interactions and constraints, without defining a config file, voice command language or public API.
+This is the proposed user experience for [AL Platform](../README.md). The checkout includes the standalone Windows terminal and a [headless integration lab](TEST-LAB.md). In the lab you can open a failed Ubuntu job from an Android notification, recover missed events and continue a host-owned Codex conversation from an emulator. The scenarios below also describe capabilities under design, including physical-phone dictation and scheduled actions across machines.
 
 ## Start with the project
 
@@ -40,6 +40,8 @@ A tap opens the specific event. The intake screen should keep **Needs a decision
 3. Separate a chat reply, a terminal keystroke, an approval and a scheduled action. A chat adapter binds a reply to the conversation and run. Raw input requires the current terminal writer lease. An approval binds to one current request. A transcript alone cannot satisfy it.
 4. Save an explicitly scheduled action with its conditions, expiry and operation ID. At execution time recheck access, target and evidence. In this example the required Linux attempt must have passed for revision A. A new revision, missing report or failed check blocks automatic dispatch.
 5. Link the review run, diff and draft PR back to the issue. If delivery becomes uncertain, reconcile against the recorded operation before resending. Show the owner which step actually finished.
+
+The [offline acoustic probe](../tests/lab/voice/README.md) runs synthetic Polish speech with mixed-language project names through a local recognizer and the same preview logic. The owner can edit the transcript before approving a target. Recognition quality on a physical phone is tracked in [the dictation issue](https://github.com/clickbytes/AL-Platform/issues/14).
 
 The inbox holds facts. The action queue holds the owner's pending instructions. Reading an event cannot execute a queued instruction. After a restart, keep ambiguous or expired instructions on hold. Show the reason, with options to inspect, edit, cancel or approve a fresh request.
 
@@ -107,6 +109,8 @@ Record every completed step. If a response is lost, reconcile the external state
 The [creation and adoption fixture](../tests/lab/remote_creation/__init__.py) stores approval and the returned repository ID in SQLite. An interruption between repository creation and recording its ID leaves the result uncertain. To adopt a child, supply its independently verified ID and an existing approved revision. The tests use a local provider that creates real bare repositories, including fresh recursive clones. They do not require GitHub write permissions.
 
 Before publishing a ref, the [publication journal](../tests/lab/remote_creation/journal.py) binds the parent identity and base, task ref, submodule path, child identity and approved pin to the operation. It retains the candidate commit and its incremental Git bundle. A fresh clone can therefore restore the exact commit after losing the original clone or the push acknowledgement. A different task ref or replacement parent repository stops the retry.
+
+The file-based fixture also verifies the physical identity of the child repository before resuming. Use an independent parent clone on its approved base or detached at the intended revision. The fixture materializes the candidate in detached HEAD and preserves local named branches. Linked worktrees and unrelated checked-out branches require review.
 
 If verification fails, keep the parent change available for inspection and report the last successful step. Resetting a VM cannot undo an external write.
 

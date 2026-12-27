@@ -15,6 +15,7 @@ from test_git_publication import git, publish_ref
 
 from . import ReviewRequired
 from .journal import PublicationJournal
+from .provider import bare_identity
 
 
 COMPONENT = "components/demo"
@@ -93,10 +94,7 @@ def _parent_id(remote):
     if url.scheme != "file" or url.netloc or url.query or url.fragment:
         raise ReviewRequired("Expected a local parent repository URI")
     root = Path(url2pathname(url.path)).resolve(strict=True)
-    identity = root.stat()
-    if not identity.st_ino or git(root, "rev-parse", "--is-bare-repository") != "true":
-        raise ReviewRequired("Local parent repository identity is unavailable")
-    return f"{identity.st_dev}:{identity.st_ino}"
+    return bare_identity(root)
 
 
 def publish_component(creation, approval, parent, parent_remote, base, child, pin):
@@ -107,6 +105,11 @@ def publish_component(creation, approval, parent, parent_remote, base, child, pi
     child = Path(child).resolve(strict=True)
     path = parent / COMPONENT
     head = git(parent, "rev-parse", "HEAD")
+    worktrees = git(parent, "worktree", "list", "--porcelain", "-z").split("\0")
+    if sum(entry.startswith("worktree ") for entry in worktrees) != 1:
+        raise ReviewRequired("Expected an independent clone without linked worktrees")
+    if git(parent, "rev-parse", "--symbolic-full-name", "HEAD") not in ("HEAD", MAIN, TASK):
+        raise ReviewRequired("Expected the approved base or task branch, or a detached checkout")
     if (Path(git(parent, "rev-parse", "--show-toplevel")).resolve() != parent
             or git(parent, "remote", "get-url", "origin") != parent_remote
             or _remote_ref(parent, parent_remote, MAIN) != base
@@ -146,6 +149,6 @@ def publish_component(creation, approval, parent, parent_remote, base, child, pi
         raise ReviewRequired("Approved child revision changed before publication")
     _publish(parent, parent_remote, TASK, candidate)
     if head == base:
-        git(parent, "merge", "--ff-only", candidate)
+        git(parent, "checkout", "--quiet", "--detach", candidate)
     git(parent, "submodule", "update", "--init", "--", COMPONENT)
     return candidate

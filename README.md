@@ -6,11 +6,11 @@ An integration workspace for [AL’s Terminal](https://github.com/clickbytes/AL)
 
 <a href="docs/images/android-action-preview.png"><img src="docs/images/android-action-preview.png" width="225" alt="Android preview showing the selected project, Windows test machine, repository and commit before confirmation"></a>
 
+*The Android lab resolves an editable instruction to a machine and commit. Editing the instruction requires a fresh preview.*
+
 The Windows terminal is pinned as a Git submodule. On Linux, the [window experiment](tests/lab/linux_window/README.md) shows its terminal renderer displaying real shell output on X11.
 
 <a href="docs/images/linux-terminal-window.png"><img src="docs/images/linux-terminal-window.png" width="560" alt="Linux lab window showing a shell's styled output in the AL terminal renderer after a resize"></a>
-
-*The Android lab resolves an editable instruction to a machine and commit. Editing the instruction requires a fresh preview.*
 
 ## How the pieces fit together
 

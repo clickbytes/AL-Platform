@@ -125,6 +125,10 @@ Only index content eligible for local storage. Private remote results require a 
 
 ### Remote access boundary
 
+The first remote workflow has three different owners. The host records a job's project, machine, revision, operation ID and final result. A notification service delivers a generic alert containing an opaque link. Opening that link asks the host for the current result with the device's current grant. This keeps the outcome available when a notification is late or suppressed. The [Android integration lab](TEST-LAB.md#recover-a-job-from-android) exercises that sequence.
+
+A follow-up needs a separate user action. The host adapter binds the prompt to the selected checkout and the provider's original thread. The phone retains the submitted operation ID so that reopening the screen after a lost response retrieves the outcome without sending the prompt again. The terminal's input lease applies separately to keystrokes in a native terminal session.
+
 ```mermaid
 flowchart LR
     Desktop --> Gateway
@@ -136,6 +140,8 @@ flowchart LR
 ```
 
 The gateway is a proposed boundary for native AL session access. A provider client can already have its own agent channel outside this diagram. A private network can route traffic to an existing HTTPS service. It cannot grant an AL writer lease. Iroh is a candidate for encrypted direct connections and relay fallback if a custom transport is justified. A separate Rust process could isolate transport failures from the session host. Browser connectivity and relay requirements need independent validation.
+
+The lab has two working ways to carry a synthetic read across separate network namespaces. [WireGuard and OpenSSH](../tests/lab/ssh_transport/README.md) use a private network and an SSH account. [Iroh](../tests/lab/iroh_transport/README.md) carries a fixed project-status protocol over an established peer stream. In both cases the project service checks its own grant. Choosing the phone transport still depends on enrollment, background behavior, reconnect over cellular and the operational cost of running a relay.
 
 * Remote access starts disabled. Pair devices with an expiring single-use invitation and verify both identities. Authorize each operation on the host and disconnect revoked devices.
 * Expose a narrow remote protocol. Keep local IPC private. Separate observation, agent prompts, terminal input, file access and administration. An agent prompt may cause command execution.
