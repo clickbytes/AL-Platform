@@ -1,4 +1,8 @@
-"""A durable dependency gate for one disposable review experiment."""
+"""One durable review attempt with a process budget for local workers.
+
+The workers use no external providers. Each reservation commits one start
+unit before launch, including when a crash leaves the launch unconfirmed.
+"""
 
 from contextlib import closing, contextmanager
 import os
@@ -37,7 +41,9 @@ def checkout_matches(path, sha, repository):
 
 
 class Coordinator:
-    def __init__(self, base, candidate, testing, reviewing, sha):
+    def __init__(self, base, candidate, testing, reviewing, sha, *, max_starts=None):
+        if max_starts is not None and (type(max_starts) is not int or not 0 <= max_starts <= 2):
+            raise ValueError("max_starts must be an integer from 0 to 2")
         self.base = Path(base)
         self.database = self.base / "review.db"
         self.candidate, self.testing, self.reviewing = (
@@ -54,17 +60,27 @@ class Coordinator:
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     sha TEXT NOT NULL, candidate TEXT NOT NULL, testing TEXT NOT NULL, reviewing TEXT NOT NULL,
                     repository TEXT NOT NULL,
-                    cancelled INTEGER NOT NULL DEFAULT 0, test_claim INTEGER NOT NULL DEFAULT 0,
-                    test_exit INTEGER, review_claim INTEGER NOT NULL DEFAULT 0, review_exit INTEGER
+                    max_starts INTEGER NOT NULL CHECK (max_starts BETWEEN 0 AND 2),
+                    cancelled INTEGER NOT NULL DEFAULT 0,
+                    test_claim INTEGER NOT NULL DEFAULT 0 CHECK (test_claim IN (0, 1)),
+                    test_exit INTEGER,
+                    review_claim INTEGER NOT NULL DEFAULT 0 CHECK (review_claim IN (0, 1)),
+                    review_exit INTEGER,
+                    CHECK (test_claim + review_claim <= max_starts)
                 )
             """)
             connection.execute("""
-                INSERT INTO attempt (id, sha, candidate, testing, reviewing, repository) VALUES (1, ?, ?, ?, ?, ?)
+                INSERT INTO attempt (id, sha, candidate, testing, reviewing, repository, max_starts)
+                VALUES (1, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (id) DO NOTHING
-            """, binding)
-            row = connection.execute("SELECT sha, candidate, testing, reviewing, repository FROM attempt").fetchone()
-            if tuple(row) != binding:
+            """, (*binding, 2 if max_starts is None else max_starts))
+            row = connection.execute(
+                "SELECT sha, candidate, testing, reviewing, repository, max_starts FROM attempt"
+            ).fetchone()
+            if tuple(row)[:-1] != binding:
                 raise ValueError("attempt already has a different binding")
+            if max_starts is not None and row["max_starts"] != max_starts:
+                raise ValueError("attempt already has a different start budget")
 
     @contextmanager
     def transaction(self):
@@ -73,11 +89,26 @@ class Coordinator:
             connection.execute("BEGIN IMMEDIATE")
             yield connection
 
+    @staticmethod
+    def remaining_starts(row):
+        return row["max_starts"] - row["test_claim"] - row["review_claim"]
+
+    def plan(self):
+        with self.transaction() as connection:
+            row = connection.execute("SELECT max_starts, test_claim, review_claim FROM attempt").fetchone()
+            return {
+                "maxStarts": row["max_starts"],
+                "maxConcurrent": 1,
+                "remainingStarts": self.remaining_starts(row),
+            }
+
     def test(self, exit_code, release=None):
         with self.transaction() as connection:
-            row = connection.execute("SELECT cancelled, test_claim FROM attempt").fetchone()
+            row = connection.execute("SELECT * FROM attempt").fetchone()
             if row["cancelled"] or row["test_claim"]:
                 raise ValueError("test already claimed or attempt cancelled")
+            if self.remaining_starts(row) == 0:
+                raise ValueError("start budget exhausted")
             if not self.ready_checkout(self.testing):
                 raise ValueError("test checkout changed")
             connection.execute("UPDATE attempt SET test_claim = 1")
@@ -94,9 +125,7 @@ class Coordinator:
 
     def reserve_review(self):
         with self.transaction() as connection:
-            row = connection.execute(
-                "SELECT cancelled, test_exit, review_claim, review_exit FROM attempt"
-            ).fetchone()
+            row = connection.execute("SELECT * FROM attempt").fetchone()
             if row["cancelled"]:
                 return "cancelled"
             if row["review_claim"]:
@@ -105,6 +134,8 @@ class Coordinator:
                 return "waiting-for-tests"
             if row["test_exit"] != 0:
                 return "tests-failed"
+            if self.remaining_starts(row) == 0:
+                return "budget-exhausted"
             if not self.ready_checkout(self.reviewing):
                 return "checkout-changed"
             connection.execute("UPDATE attempt SET review_claim = 1")
