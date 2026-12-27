@@ -4,6 +4,18 @@ An integration workspace for [AL’s Terminal](https://github.com/clickbytes/AL)
 
 **Available today** — a pinned checkout of the Windows terminal, its session host and their documentation. The platform has no separate installer or network service. Boards, knowledge search, remote access and mobile clients are design proposals.
 
+## How the pieces fit together
+
+Imagine a build fails while you are away from your desk. From a phone, you open the issue, see which revision failed and find the agent that ran the test. Before sending a prompt, you check the machine and take control of the live session. Back at your desk, you can inspect the same work in a different layout.
+
+The proposed design separates three questions.
+
+| Question | Where to look |
+| --- | --- |
+| What work is this, and what evidence supports it? | [Issue, documentation and test evidence](docs/ARCHITECTURE.md#follow-an-issue-to-a-test-result) |
+| Which process is still running? | [Sessions and workspace views](docs/ARCHITECTURE.md#sessions-and-workspace-views) |
+| Who can act on it now? | [Device handoff and recovery](docs/ARCHITECTURE.md#device-handoff-and-recovery) |
+
 ## Get started
 
 ```sh
