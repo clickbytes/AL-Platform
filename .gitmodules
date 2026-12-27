@@ -1,0 +1,3 @@
+[submodule "components/terminal"]
+	path = components/terminal
+	url = https://github.com/clickbytes/AL.git

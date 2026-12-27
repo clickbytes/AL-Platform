@@ -1,0 +1,54 @@
+# AL Platform
+
+An integration workspace for [AL’s Terminal](https://github.com/clickbytes/AL) and the tools around it. The aim is to let you follow a GitHub issue from its design notes to a running agent, inspect its tests and resume work from another device.
+
+**Available today** — a pinned checkout of the Windows terminal, its session host and their documentation. The platform has no separate installer or network service. Boards, knowledge search, remote access and mobile clients are design proposals.
+
+## Get started
+
+```sh
+git clone --recurse-submodules https://github.com/clickbytes/AL-Platform.git
+cd AL-Platform
+git submodule status
+```
+
+Already cloned without submodules? Run `git submodule update --init --recursive` from the root. A space before the commit hash means the checkout matches the recorded revision. A minus means it needs initialization. A plus means the revision differs.
+
+For a Windows build, follow the README in `components/terminal`. If you only need the terminal, you can [use AL independently](https://github.com/clickbytes/AL#readme).
+
+## Find your way around
+
+| Goal | Start here |
+| --- | --- |
+| Understand the components and data ownership | [Platform architecture](docs/ARCHITECTURE.md) |
+| Understand the terminal runtime | [AL architecture](https://github.com/clickbytes/AL/blob/main/docs/ARCHITECTURE.md) |
+| Explore the extension model | [ModuleApps](https://github.com/clickbytes/AL/blob/main/docs/MODULEAPPS.md) |
+| Track work across components | [Platform issues](https://github.com/clickbytes/AL-Platform/issues) |
+| Report a terminal bug | [Terminal issues](https://github.com/clickbytes/AL/issues) |
+
+The GitHub links show the latest terminal documentation. For the exact integrated version, open the same paths under `components/terminal`.
+
+## Update a checkout
+
+Check for local edits in both repositories first. Commit component work on a branch before switching the submodule revision.
+
+```sh
+git status --short
+git -C components/terminal status --short
+git pull --ff-only
+git submodule update --init --recursive
+```
+
+## Publish a new terminal pin
+
+Publish and verify the terminal commit in AL first. In a clean platform checkout, fetch that published revision and replace the placeholder below with its full SHA.
+
+```sh
+git -C components/terminal fetch origin main
+git -C components/terminal switch --detach <published-sha>
+git diff --submodule=log
+git add components/terminal
+git diff --cached --submodule=log
+```
+
+Run the integration checks for the linked issue, then commit the gitlink and push the platform change. A platform commit records a specific terminal revision. Advancing AL’s main branch alone leaves existing platform checkouts reproducible.
