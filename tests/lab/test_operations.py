@@ -1,12 +1,15 @@
 import concurrent.futures
+from contextlib import closing
 import multiprocessing
 import os
+import sqlite3
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 
 from operations import Conflict, Operations
+from inbox import Inbox
 
 
 _BINDING = {
@@ -26,6 +29,18 @@ def _reserve_in_process(path, barrier, results):
 def _reserve_then_exit(path):
     Operations(path).reserve(_BINDING)
     os._exit(41)
+
+
+def _crash_during_completion(path, after_commit):
+    inbox = Inbox(path.with_name("inbox.db"))
+
+    def interrupted(connection, row):
+        inbox.record_completion(connection, row)
+        if not after_commit:
+            os._exit(42)
+
+    Operations(path, record_completion=interrupted).finish(_BINDING["operationId"], 23)
+    os._exit(43)
 
 
 class OperationTests(unittest.TestCase):
@@ -77,6 +92,40 @@ class OperationTests(unittest.TestCase):
         expected = dict(_BINDING, status="reserved", exitCode=None)
         self.assertEqual(store.get(self.operation_id), expected)
         self.assertEqual(store.reserve(_BINDING), (False, expected))
+
+    def test_process_exit_rolls_back_result_and_event_together(self):
+        inbox = Inbox(self.path.with_name("inbox.db"))
+        inbox.grant("phone", "demo")
+        store = Operations(self.path, record_completion=inbox.record_completion)
+        store.reserve(_BINDING)
+        store.started(self.operation_id)
+        for committed, exit_code, status, count in [(False, 42, "running", 0), (True, 43, "failed", 1)]:
+            child = multiprocessing.get_context("spawn").Process(
+                target=_crash_during_completion, args=(self.path, committed))
+            child.start()
+            self.addCleanup(self.stop_child, child)
+            child.join(timeout=15)
+            self.assertEqual(child.exitcode, exit_code)
+            self.assertEqual(store.get(self.operation_id)["status"], status)
+            page = inbox.page("phone", "demo", 0, 5)
+            self.assertEqual((page["head"], len(page["entries"])), (count, count))
+
+    def test_wal_on_either_file_refuses_completion_without_writes(self):
+        for name in ("jobs", "inbox"):
+            with self.subTest(wal=name):
+                jobs_path = self.path.with_name(f"jobs-{name}.db")
+                inbox_path = self.path.with_name(f"inbox-{name}.db")
+                inbox = Inbox(inbox_path)
+                inbox.grant("phone", "demo")
+                store = Operations(jobs_path, record_completion=inbox.record_completion)
+                store.reserve(_BINDING)
+                store.started(self.operation_id)
+                with closing(sqlite3.connect(jobs_path if name == "jobs" else inbox_path)) as db:
+                    self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+                with self.assertRaisesRegex(RuntimeError, "rollback journals"):
+                    store.finish(self.operation_id, 23)
+                self.assertEqual(store.get(self.operation_id)["status"], "running")
+                self.assertEqual(inbox.page("phone", "demo", 0, 1)["head"], 0)
 
     def test_same_id_cannot_be_rebound(self):
         store = Operations(self.path)

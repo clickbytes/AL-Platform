@@ -53,7 +53,18 @@ public final class InboxActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         createContent();
-        preferences = getSharedPreferences("inbox-lab", MODE_PRIVATE);
+        String scope = "inbox-lab";
+        boolean jobView = getIntent().getBooleanExtra("jobView", false);
+        if (jobView) {
+            SharedPreferences job = getSharedPreferences("lab", MODE_PRIVATE);
+            String ticket = getIntent().getStringExtra(TICKET);
+            if (ticket == null || !ticket.equals(job.getString(TICKET, null)) || job.getBoolean("denied", false)) {
+                show("Access denied", false);
+                return;
+            }
+            scope = "inbox-job-" + LabApi.scopeKey(LabApi.DEFAULT_ENDPOINT, ticket);
+        }
+        preferences = getSharedPreferences(scope, MODE_PRIVATE);
         store = new InboxStore(preferences);
         String ticket = preferences.getString(TICKET, null);
         String endpoint = preferences.getString(ENDPOINT, LabApi.DEFAULT_ENDPOINT);
@@ -61,7 +72,7 @@ public final class InboxActivity extends Activity {
         if (firstLaunch) {
             ticket = getIntent().getStringExtra(TICKET);
             String configured = getIntent().getStringExtra(ENDPOINT);
-            if (configured != null) {
+            if (!jobView && configured != null) {
                 endpoint = configured;
             }
         }
@@ -94,7 +105,9 @@ public final class InboxActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        preferences.unregisterOnSharedPreferenceChangeListener(cacheChanged);
+        if (preferences != null) {
+            preferences.unregisterOnSharedPreferenceChangeListener(cacheChanged);
+        }
         worker.shutdownNow();
         if (api != null) {
             api.close();
@@ -114,7 +127,7 @@ public final class InboxActivity extends Activity {
                     if (Thread.currentThread().isInterrupted()) {
                         return;
                     }
-                    JSONObject response = api.inbox(current.cursor());
+                    JSONObject response = api.inbox(current.cursor(), current.grantStart());
                     InboxStore.SavedPage accepted = store.savePage(current, response);
                     current = accepted.snapshot();
                     if (accepted.caughtUp()) {

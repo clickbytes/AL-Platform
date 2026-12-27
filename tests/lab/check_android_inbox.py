@@ -28,9 +28,9 @@ class PageReads:
         self.requests = []
         self.changed = Condition()
 
-    def __call__(self, client, project, after, limit):
+    def __call__(self, client, project, after, limit, *, grant_start=None):
         try:
-            return self.page(client, project, after, limit)
+            return self.page(client, project, after, limit, grant_start=grant_start)
         finally:
             with self.changed:
                 self.requests.append(after)

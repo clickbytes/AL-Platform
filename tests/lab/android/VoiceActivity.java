@@ -8,7 +8,6 @@ import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
-import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -22,8 +21,6 @@ import android.widget.TextView;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -132,7 +129,7 @@ public final class VoiceActivity extends Activity {
             }
             api = new LabApi(ticket, endpoint);
             writes = getSharedPreferences("voice-lab-writes", MODE_PRIVATE);
-            writeScope = scopeKey(endpoint, ticket);
+            writeScope = LabApi.scopeKey(endpoint, ticket);
         } catch (IllegalArgumentException ex) {
             show(Outcome.blocked(DENIED));
             return;
@@ -315,15 +312,6 @@ public final class VoiceActivity extends Activity {
         }
     }
 
-    private static String scopeKey(String endpoint, String ticket) {
-        try {
-            byte[] input = (endpoint + "\n" + ticket).getBytes(StandardCharsets.UTF_8);
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(input);
-            return Base64.encodeToString(digest, Base64.NO_WRAP | Base64.URL_SAFE);
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 unavailable", ex);
-        }
-    }
 
     private static Outcome outcome(Request request, Preview selected, LabApi.VoiceResponse response)
             throws JSONException {

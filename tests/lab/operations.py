@@ -33,8 +33,9 @@ def _read(connection, operation_id):
 
 
 class Operations:
-    def __init__(self, path_to_db):
+    def __init__(self, path_to_db, *, record_completion=None):
         self.path_to_db = path_to_db
+        self.record_completion = record_completion
         with self._connection() as connection:
             connection.execute("""
                 CREATE TABLE IF NOT EXISTS operations (
@@ -56,6 +57,7 @@ class Operations:
     def _connection(self):
         with closing(sqlite3.connect(self.path_to_db, timeout=15)) as connection, connection:
             connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys = ON")
             yield connection
 
     def reserve(self, binding):
@@ -99,4 +101,7 @@ class Operations:
             """, (status, exit_code, operation_id, expected))
             if updated.rowcount != 1:
                 raise Conflict(f"Operation must be {expected}")
-            return _read(connection, operation_id)
+            row = _read(connection, operation_id)
+            if exit_code is not None and self.record_completion is not None:
+                self.record_completion(connection, row)
+            return row

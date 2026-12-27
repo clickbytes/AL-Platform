@@ -65,10 +65,13 @@ public final class MainActivity extends Activity {
                 screen("AL Lab", "Start the lab with a valid ticket.", null, null);
                 return;
             }
-            if (!state.edit().putString(TICKET, ticket).commit()) {
+            if (!state.edit().putString(TICKET, ticket)
+                    .putBoolean("projectInbox", getIntent().getBooleanExtra("projectInbox", false)).commit()) {
                 screen("AL Lab", "The lab ticket could not be saved.", null, null);
                 return;
             }
+        } else if (getIntent().hasExtra("projectInbox") && ticket.equals(getIntent().getStringExtra(TICKET))) {
+            state.edit().putBoolean("projectInbox", getIntent().getBooleanExtra("projectInbox", false)).apply();
         }
         api = new LabApi(ticket);
         String saved = state.getString(SAVED_BINDING, null);
@@ -176,13 +179,7 @@ public final class MainActivity extends Activity {
             LabApi.Job job = waitForCompletion ? api.completion(selected) : api.status(selected);
             return () -> {
                 watching = false;
-                String label = switch (job.status()) {
-                    case "reserved" -> "Reserved";
-                    case "running" -> "Running";
-                    case "failed" -> "Failed";
-                    case "passed" -> "Passed";
-                    default -> throw new IllegalStateException();
-                };
+                String label = job.label();
                 boolean failed = job.status().equals("failed");
                 String notice = failed ? notifyFailure(selected) : null;
                 screen(title, label, null, null);
@@ -193,6 +190,10 @@ public final class MainActivity extends Activity {
                     text(notice, 15, MUTED, false, 8);
                 }
                 action("Check status", this::refresh);
+                if (state.getBoolean("projectInbox", false)) {
+                    action("Project inbox", () -> startActivity(new Intent(this, InboxActivity.class)
+                            .putExtra("jobView", true).putExtra(TICKET, state.getString(TICKET, null))));
+                }
             };
         }, () -> {
             watching = false;

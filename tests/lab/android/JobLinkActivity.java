@@ -4,9 +4,12 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.IOException;
@@ -29,13 +32,20 @@ public final class JobLinkActivity extends Activity {
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setBackgroundColor(Color.rgb(247, 249, 253));
-        content.setOnApplyWindowInsetsListener((view, insets) -> {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(Color.rgb(247, 249, 253));
+        scroll.addView(content);
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
             var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             int margin = Math.round(24 * getResources().getDisplayMetrics().density);
             view.setPadding(bars.left + margin, bars.top + margin, bars.right + margin, bars.bottom + margin);
             return WindowInsets.CONSUMED;
         });
-        setContentView(content);
+        setContentView(scroll);
+        var bars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        getWindow().getInsetsController().setSystemBarsAppearance(bars, bars);
     }
 
     @Override
@@ -66,20 +76,19 @@ public final class JobLinkActivity extends Activity {
     }
 
     private void readResult(LabApi client, LabApi.Binding binding, int request) {
-        String[] result;
+        Runnable result;
         try {
             LabApi.Job job = client.status(binding);
-            result = new String[]{"Job details", binding.project(), binding.machine(), binding.sha(),
-                    binding.operationId(), job.status(), job.exitCode() == null ? "" : "Exit code " + job.exitCode()};
+            result = () -> displayJob(binding, job);
         } catch (LabApi.AccessDenied ex) {
-            result = new String[]{"Access denied"};
+            result = () -> display("Access denied");
         } catch (JSONException | IOException ex) {
-            result = new String[]{"Job unavailable"};
+            result = () -> display("Job unavailable");
         }
-        String[] verified = result;
+        Runnable verified = result;
         runOnUiThread(() -> {
             if (request == generation && !isDestroyed() && !isFinishing()) {
-                display(verified);
+                verified.run();
             }
         });
     }
@@ -101,16 +110,45 @@ public final class JobLinkActivity extends Activity {
         super.onDestroy();
     }
 
-    private void display(String... lines) {
+    private void display(String heading) {
         content.removeAllViews();
-        for (String line : lines) {
-            if (!line.isEmpty()) {
-                TextView text = new TextView(this);
-                text.setTextSize(content.getChildCount() == 0 ? 26 : 17);
-                text.setTextColor(Color.rgb(20, 33, 54));
-                text.setText(line);
-                content.addView(text);
-            }
+        TextView title = line(heading, 28);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setAccessibilityHeading(true);
+    }
+
+    private void displayJob(LabApi.Binding binding, LabApi.Job job) {
+        display("Job details");
+        TextView status = line(job.label(), 24);
+        status.setTextColor("failed".equals(job.status()) ? Color.rgb(150, 43, 32) : Color.rgb(32, 75, 96));
+        status.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        if (job.exitCode() != null) {
+            line("Exit code " + job.exitCode(), 17);
         }
+        field("Project", binding.project(), false);
+        field("Machine", binding.machine(), false);
+        field("Git revision", binding.sha(), true);
+        field("Operation ID", binding.operationId(), true);
+    }
+
+    private void field(String label, String value, boolean identifier) {
+        TextView caption = line(label, 14);
+        caption.setPadding(0, Math.round(16 * getResources().getDisplayMetrics().density), 0, 0);
+        caption.setTextColor(Color.rgb(64, 81, 102));
+        caption.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        TextView text = line(value, identifier ? 14 : 18);
+        if (identifier) {
+            text.setTypeface(Typeface.MONOSPACE);
+        }
+        text.setTextIsSelectable(true);
+    }
+
+    private TextView line(String value, int size) {
+        TextView text = new TextView(this);
+        text.setTextSize(size);
+        text.setTextColor(Color.rgb(20, 33, 54));
+        text.setText(value);
+        content.addView(text);
+        return text;
     }
 }

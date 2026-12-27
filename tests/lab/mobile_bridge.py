@@ -73,11 +73,13 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404)
 
     def read_inbox(self, bridge):
-        query = re.fullmatch(r"/inbox\?after=(0|[1-9][0-9]{0,18})", self.path)
+        position = r"(0|[1-9][0-9]{0,18})"
+        query = re.fullmatch(rf"/inbox\?after={position}(?:&grantStart={position})?", self.path)
         if not query:
             return self.reply(400)
         try:
-            page = bridge.inbox.page("phone", TARGET["project"], after=int(query[1]), limit=8)
+            page = bridge.inbox.page("phone", TARGET["project"], after=int(query[1]), limit=8,
+                                     grant_start=int(query[2]) if query[2] is not None else None)
         except Denied:
             return self.reply(403)
         except Gap as error:
@@ -142,8 +144,9 @@ class Bridge:
         if enable_voice and not callable(voice_worker):
             raise ValueError("An explicit lab worker is required for voice actions")
         directory = Path(directory)
-        self.store = Operations(directory / "jobs.db")
+        database = directory / "jobs.db"
         self.inbox = Inbox(directory / "inbox.db") if enable_inbox else None
+        self.store = Operations(database, record_completion=self.inbox.record_completion if self.inbox else None)
         identity = directory / "operation"
         if not identity.exists():
             with identity.open("x", encoding="ascii") as output:

@@ -8,6 +8,9 @@ import java.net.HttpURLConnection;
 import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import android.util.Base64;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -49,9 +52,29 @@ final class LabApi {
         }
     }
 
-    record Job(String status, Integer exitCode) {}
+    record Job(String status, Integer exitCode) {
+        String label() {
+            return switch (status) {
+                case "reserved" -> "Reserved";
+                case "running" -> "Running";
+                case "failed" -> "Failed";
+                case "passed" -> "Passed";
+                default -> throw new IllegalStateException();
+            };
+        }
+    }
     record VoiceResponse(int code, JSONObject body) {}
     record FollowupResponse(int code, JSONObject body) {}
+
+    static String scopeKey(String endpoint, String ticket) {
+        try {
+            byte[] input = (endpoint + "\n" + ticket).getBytes(StandardCharsets.UTF_8);
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(input);
+            return Base64.encodeToString(digest, Base64.NO_WRAP | Base64.URL_SAFE);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
+    }
 
     LabApi(String ticket) {
         this(ticket, DEFAULT_ENDPOINT);
@@ -77,8 +100,8 @@ final class LabApi {
         request("/jobs", binding.toJson(), TIMEOUT_MS);
     }
 
-    JSONObject inbox(long cursor) throws IOException, JSONException {
-        return request("/inbox?after=" + cursor, null, TIMEOUT_MS);
+    JSONObject inbox(long cursor, long grantStart) throws IOException, JSONException {
+        return request("/inbox?after=" + cursor + "&grantStart=" + grantStart, null, TIMEOUT_MS);
     }
 
     VoiceResponse postVoice(String action, JSONObject submission) throws IOException, JSONException {

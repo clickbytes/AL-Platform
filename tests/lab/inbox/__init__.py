@@ -3,6 +3,7 @@
 from contextlib import closing, contextmanager
 import hashlib
 import json
+from pathlib import Path
 import re
 import sqlite3
 
@@ -75,6 +76,31 @@ class Inbox:
             yield connection
 
     def append(self, item):
+        with self._transaction() as db:
+            return self._append(db, item, "main")
+
+    def record_completion(self, db, job):
+        """Join the operation's transaction using SQLite's multi-file rollback journal."""
+        if not db.in_transaction:
+            raise RuntimeError("The operation update must already hold its write transaction")
+        db.execute("ATTACH DATABASE ? AS job_inbox", (str(Path(self.path).resolve(strict=True)),))
+        # Take the second writer lock before checking its journal mode.
+        db.execute("UPDATE job_inbox.streams SET head = head WHERE 0")
+        files = {row["name"]: row["file"] for row in db.execute("PRAGMA database_list")}
+        for schema in ("main", "job_inbox"):
+            if (not files.get(schema) or db.execute(f"PRAGMA {schema}.journal_mode").fetchone()[0] != "delete"
+                    or db.execute(f"PRAGMA {schema}.synchronous").fetchone()[0] < 2):
+                raise RuntimeError("Job completion requires two durable on-disk rollback journals")
+        operation = job["operationId"]
+        return self._append(db, dict(project=job["project"], source="jobs", attempt=operation,
+                                     event="completed", kind=job["status"],
+                                     message=f"Job {operation} {job['status']} (exit code {job['exitCode']})"),
+                            "job_inbox")
+
+    @staticmethod
+    def _append(db, item, schema):
+        if schema not in ("main", "job_inbox"):
+            raise ValueError("Invalid inbox schema")
         if not isinstance(item, dict) or set(item) != EVENT_FIELDS:
             raise ValueError("Invalid event fields")
         identity = tuple(item[key] for key in ("project", "source", "attempt", "event"))
@@ -83,22 +109,21 @@ class Inbox:
             raise ValueError("Invalid event message")
         body = json.dumps(item, sort_keys=True, ensure_ascii=True)
         fingerprint = hashlib.sha256(body.encode("ascii")).digest()
-        with self._transaction() as db:
-            existing = db.execute("""
-                SELECT sequence, fingerprint FROM events
-                WHERE project = ? AND source = ? AND attempt = ? AND event = ?
-            """, identity).fetchone()
-            if existing:
-                if existing["fingerprint"] != fingerprint:
-                    raise Conflict("Event identity already has different content")
-                return {"sequence": existing["sequence"], "created": False}
-            project = identity[0]
-            db.execute("INSERT OR IGNORE INTO streams (project) VALUES (?)", (project,))
-            sequence = db.execute("UPDATE streams SET head = head + 1 WHERE project = ? RETURNING head",
-                                  (project,)).fetchone()[0]
-            db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)",
-                       (*identity, sequence, fingerprint, body))
-            return {"sequence": sequence, "created": True}
+        existing = db.execute(f"""
+            SELECT sequence, fingerprint FROM {schema}.events
+            WHERE project = ? AND source = ? AND attempt = ? AND event = ?
+        """, identity).fetchone()
+        if existing:
+            if existing["fingerprint"] != fingerprint:
+                raise Conflict("Event identity already has different content")
+            return {"sequence": existing["sequence"], "created": False}
+        project = identity[0]
+        db.execute(f"INSERT OR IGNORE INTO {schema}.streams (project) VALUES (?)", (project,))
+        sequence = db.execute(f"UPDATE {schema}.streams SET head = head + 1 WHERE project = ? RETURNING head",
+                              (project,)).fetchone()[0]
+        db.execute(f"INSERT INTO {schema}.events VALUES (?, ?, ?, ?, ?, ?, ?)",
+                   (*identity, sequence, fingerprint, body))
+        return {"sequence": sequence, "created": True}
 
     def grant(self, client, project):
         _validate_ids(client, project)
@@ -133,14 +158,18 @@ class Inbox:
             ORDER BY sequence LIMIT ?
         """, (project, after, limit)).fetchall()
 
-    def page(self, client, project, after, limit):
+    def page(self, client, project, after, limit, *, grant_start=None):
         """Read an authorized page without advancing a cursor or creating receipts."""
         _validate_ids(client, project)
         _validate_position(after)
+        if grant_start is not None:
+            _validate_position(grant_start)
         if type(limit) is not int or not 1 <= limit <= 50:
             raise ValueError("Invalid page limit")
         with self._transaction(write=False) as db:
             grant = self._grant(db, client, project)
+            if grant_start is not None and grant_start != grant["start"]:
+                return {"project": project, "grantStart": grant["start"]}
             if not grant["start"] <= after <= grant["head"]:
                 raise Conflict("Cursor is outside this client's readable range")
             rows = self._page_rows(db, project, after, limit, grant["floor"])

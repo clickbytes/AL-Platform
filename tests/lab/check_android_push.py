@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
+import re
 import secrets
 import shlex
 import shutil
@@ -12,7 +13,7 @@ import tempfile
 from threading import Event
 import time
 
-from check_android_inbox import _map, _require_identity, _reverse_hosts
+from check_android_inbox import _launch as launch_standalone_inbox, _map, _require_identity, _reverse_hosts
 from check_jobs import require
 from check_mobile import Emulator, PACKAGE, SOCKET
 from mobile_bridge import Bridge
@@ -26,6 +27,8 @@ PUSH_SOCKET = "tcp:38766"
 APK_DIGEST = "86c3d896608696f7d5d563e36a3d3570bc2972a2a5fbb389092442e53702d275"
 TITLE = "Project update"
 MESSAGE = "A project needs attention"
+POST_PERMISSION = "android.permission.POST_NOTIFICATIONS"
+MUTED_SECONDS = 20
 
 
 def install(guest, apk, package):
@@ -48,6 +51,125 @@ def matching_notification(guest, message):
         if TITLE in entry and message in entry:
             return True
     return False
+
+
+def permission_granted(guest):
+    require(guest.shell("am", "get-current-user") == "0", "Expected the disposable guest's primary user")
+    package = guest.shell("dumpsys", "package", PUSH)
+    states = re.findall(r"^\s*android\.permission\.POST_NOTIFICATIONS:\s+granted=(true|false)(?:,|\s|$)",
+                        package, flags=re.MULTILINE)
+    require(len(states) == 1, "Could not uniquely verify the ntfy runtime notification permission")
+    return states[0] == "true"
+
+
+def muted_keys(guest):
+    active = set()
+    for key in guest.shell("cmd", "notification", "list").splitlines():
+        parts = key.split("|")
+        require(len(parts) >= 5 and re.fullmatch(r"-?\d+", parts[0]), "Unexpected NotificationManager key listing")
+        if parts[1] == PUSH:
+            record = guest.shell("cmd", "notification", "get", shlex.quote(key))
+            require(PUSH in record, "Could not inspect an active ntfy notification key")
+            require(not (TITLE in record and MESSAGE in record), "Muted job alert appeared in NotificationManager")
+            active.add(key)
+    return active
+
+
+def check_job_feed(guest, bridge, operation, captures):
+    message = f"1. Job {operation} failed (exit code 23)"
+    for visit in range(2):
+        if visit:
+            guest.shell("am", "force-stop", PACKAGE)
+            guest.launch()
+        guest.tap(guest.screen("Project inbox")["Project inbox"])
+        guest.tap(guest.screen("Inbox", "Sync")["Sync"])
+        inbox = guest.screen("Up to date", "Events 1", "Cursor 1", message)
+        require(not any("Earlier lab result" in text for text in inbox if text),
+                "The job view reused a prior standalone inbox")
+    if captures:
+        guest.capture(captures / "muted-project-inbox.png")
+    bridge.inbox.revoke("phone", "demo")
+    guest.tap(inbox["Sync"])
+    denied = guest.screen("Access denied", "Events 0", "Cursor 0")
+    require(not any(operation in text for text in denied if text), "Revoked inbox exposed the operation")
+    item = dict(project="demo", source="fixture", attempt="renewal", kind="completion")
+    bridge.inbox.append(dict(item, event="before", message="While access was revoked"))
+    bridge.inbox.grant("phone", "demo")
+    bridge.inbox.append(dict(item, event="after", message="After access was renewed"))
+    guest.tap(denied["Sync"])
+    renewed = guest.screen("Up to date", "Events 1", "Cursor 3", "3. After access was renewed")
+    require(not any(operation in text or "While access was revoked" in text for text in renewed if text),
+            "The new grant exposed history from before enrollment")
+    guest.shell("input", "keyevent", "KEYCODE_BACK")
+
+
+def seed_standalone_inbox(guest, args, directory):
+    previous = directory / "previous-project"
+    previous.mkdir()
+    with Bridge(previous, None, enable_inbox=True) as bridge:
+        bridge.inbox.grant("phone", "demo")
+        bridge.inbox.append(dict(project="demo", source="fixture", attempt="older",
+                                 event="completed", kind="passed", message="Earlier lab result"))
+        _map(guest, args.avd, "tcp:" + str(bridge.http.server_port))
+        try:
+            launch_standalone_inbox(guest, bridge.ticket)
+            guest.tap(guest.screen("Sync")["Sync"])
+            guest.screen("Up to date", "Events 1", "1. Earlier lab result")
+            guest.shell("am", "force-stop", PACKAGE)
+        finally:
+            _require_identity(guest, args.avd)
+            guest.adb("reverse", "--remove", SOCKET)
+
+
+def check_muted_result(guest, args, bridge, worker, server, event, baseline, original):
+    operation = bridge.target["operationId"]
+    cache = server.request("/" + server.topic + "/json?poll=1")
+    messages = [json.loads(line) for line in cache.splitlines() if line.strip()]
+    matching = [m for m in messages if m.get("sequence_id") == event["sequence"]]
+    require(len(matching) == 1 and matching[0].get("id") == event["remoteId"]
+            and matching[0].get("click") == "al-lab://jobs/" + operation,
+            "The muted alert is missing from the provider cache or appears more than once")
+    start = time.monotonic()
+    samples = 0
+    while True:
+        require(muted_keys(guest) <= baseline, "An unexpected ntfy notification key appeared while muted")
+        samples += 1
+        elapsed = time.monotonic() - start
+        if elapsed >= MUTED_SECONDS:
+            break
+        time.sleep(min(.35, MUTED_SECONDS - elapsed))
+    require(samples >= 2 and not permission_granted(guest), "The bounded muted observation was not verified")
+
+    # Cold-launch the saved project as its user would from Home, without a notification or a job link.
+    guest.shell("am", "force-stop", PACKAGE)
+    guest.launch()
+    values = list(bridge.target.values())
+    page = guest.screen("Test run", "Failed", "Exit code 23", "Check status", *values, timeout=20)
+    require(bridge.lookups == original + ["failed"], "Manual opening did not refresh the original job")
+    if args.captures:
+        guest.capture(args.captures / "muted-manual-result.png")
+    expected_lookups = original + ["failed"]
+    if args.job_feed:
+        check_job_feed(guest, bridge, operation, args.captures)
+        expected_lookups.append("failed")
+        page = guest.screen("Check status")
+    bridge.ticket = secrets.token_hex(16)
+    guest.tap(page["Check status"])
+    denied = guest.screen("Access denied", timeout=20)
+    require(not any(value in text for text in denied if text for value in [*values, "Exit code 23", "Failed"]),
+            "Revoked job details remained visible")
+    require(bridge.denied.is_set() and worker.starts == [operation] and bridge.submissions == [operation]
+            and bridge.lookups == expected_lookups, "Access or job cardinality changed during manual recovery")
+    return dict(publisher="self-hosted ntfy 2.39.0", subscriber="ntfy Android 1.26.0 fdroid",
+                apiLevel=36, delivery="muted ntfy package", notificationNetwork=args.push_network,
+                jobNetwork="private ADB reverse", childExit=23, childStarts=1,
+                source="Ubuntu HAPI child", notificationPermission="denied", providerCacheRecords=1,
+                repeatedPublicationSameReceipt=True, matchingActiveNotifications=0, newNtfyKeysObserved=0,
+                baselineActiveNtfyKeys=len(baseline), observationSeconds=round(elapsed, 2),
+                notificationManagerSamples=samples, manualOpen="verified original job", manualRefresh="access denied",
+                projectInbox="one operation after cold reopen; cleared after revocation" if args.job_feed else None,
+                renewedProjectGrant="only the new post-grant event" if args.job_feed else None,
+                wrongLinkLookupCount=0, sha=bridge.target["sha"])
 
 
 def await_message(guest, message, seconds):
@@ -122,14 +244,26 @@ def exercise(guest, args, bridge, worker, server, admit):
     try:
         _map(guest, args.avd, host)
         mapped = True
-        guest.adb("reverse", "--no-rebind", PUSH_SOCKET, "tcp:" + str(server.port))
-        push_mapped = True
-        guest.shell("pm", "grant", PUSH, "android.permission.POST_NOTIFICATIONS")
+        if args.push_network == "adb":
+            guest.adb("reverse", "--no-rebind", PUSH_SOCKET, "tcp:" + str(server.port))
+            push_mapped = True
+            destination = "127.0.0.1:38766"
+        else:
+            destination = f"10.0.2.2:{server.port}"
+        guest.shell("pm", "grant", PUSH, POST_PERMISSION)
         launch = guest.shell("am", "start", "-W", "-a", "android.intent.action.VIEW", "-d",
-                             "ntfy://127.0.0.1:38766/" + server.topic + "?secure=false", PUSH)
+                             "ntfy://" + destination + "/" + server.topic + "?secure=false", PUSH)
         require("Status: ok" in launch, "ntfy subscription did not open")
-        guest.screen("127.0.0.1:38766/" + server.topic, packages=(PUSH,), timeout=30)
-        guest.launch("--es", "ticket", bridge.ticket)
+        guest.screen(destination + "/" + server.topic, packages=(PUSH,), timeout=30)
+        if args.muted:
+            require(permission_granted(guest), "ntfy notification permission was not initially granted")
+            guest.shell("pm", "revoke", "--user", "0", PUSH, POST_PERMISSION)
+            require(not permission_granted(guest), "ntfy notification permission remained granted")
+        if args.job_feed:
+            guest.launch("--es", "ticket", bridge.ticket)
+            guest.screen("Run tests")
+            guest.shell("am", "force-stop", PACKAGE)
+        guest.launch("--es", "ticket", bridge.ticket, "--ez", "projectInbox", str(args.job_feed).lower())
         guest.tap(guest.screen("Run tests")["Run tests"])
         guest.screen("No reply received")
         original = list(bridge.lookups)
@@ -138,6 +272,7 @@ def exercise(guest, args, bridge, worker, server, admit):
         require(bridge.lookups == original, "Wrong job reference made a lookup")
         guest.shell("input", "keyevent", "KEYCODE_HOME")
         guest.verify_home()
+        baseline = muted_keys(guest) if args.muted else None
         with idle_window(guest, args) as idle_seconds:
             admit.set()
             require(worker.started.wait(25), "No observed job start")
@@ -148,6 +283,8 @@ def exercise(guest, args, bridge, worker, server, admit):
             event = outbox.deliver(server, "job-exit", operation)
             retry = outbox.deliver(server, "job-exit", operation)
             require(event["status"] == "sent" and event == retry, "Publication retry changed the receipt")
+            if args.muted:
+                return check_muted_result(guest, args, bridge, worker, server, event, baseline, original)
             observed = await_message(guest, MESSAGE, 35)
             if args.idle_seconds:
                 require(guest.shell("cmd", "deviceidle", "get", "deep") == "IDLE",
@@ -158,7 +295,8 @@ def exercise(guest, args, bridge, worker, server, admit):
         latency = round((time.monotonic() - before) * 1000)
         hidden = list(bridge.target.values()) + ["Exit code 23"]
         tap_notification(guest, MESSAGE, hidden, args.captures)
-        guest.screen("Job details", "failed", "Exit code 23", *bridge.target.values(), timeout=20)
+        guest.screen("Job details", "Failed", "Exit code 23", "Project", "Machine", "Git revision",
+                     "Operation ID", *bridge.target.values(), timeout=20)
         if args.captures:
             guest.capture(args.captures / "push-job-details.png")
         require(bridge.lookups == original + ["failed"], "Tap did not refresh the original job")
@@ -175,7 +313,8 @@ def exercise(guest, args, bridge, worker, server, admit):
         require(bridge.denied.is_set() and worker.starts == [operation] and bridge.submissions == [operation],
                 "Revocation or job cardinality check failed")
         return dict(publisher="self-hosted ntfy 2.39.0", subscriber="ntfy Android 1.26.0 fdroid",
-                    apiLevel=36, delivery="foreground subscription service on ADB loopback",
+                    apiLevel=36, delivery="foreground subscription service",
+                    notificationNetwork=args.push_network, jobNetwork="private ADB reverse",
                     source="Ubuntu HAPI child", childExit=23, childStarts=1,
                     postedAlerts=2, detectionMs=observed_ms if observed else latency,
                     idleSecondsBeforeJob=round(idle_seconds, 2),
@@ -202,9 +341,19 @@ def main():
     parser.add_argument("--ntfy-exe", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--captures", type=Path)
+    parser.add_argument("--push-network", choices=("adb", "emulator-router"), default="adb",
+                        help="Use a private reverse mapping or the emulator's host-loopback network alias")
+    parser.add_argument("--muted", action="store_true",
+                        help="Disable the ntfy runtime permission and recover the real job from the app launcher")
+    parser.add_argument("--job-feed", action="store_true",
+                        help="Also open the recorded completion from the project inbox while notifications are muted")
     parser.add_argument("--idle-seconds", type=int, choices=(0, 2, 3600), default=0,
                         help="Hold the emulated phone in verified deep idle before starting the job")
     args = parser.parse_args()
+    if args.job_feed and not args.muted:
+        parser.error("Use --job-feed with --muted")
+    if args.muted and args.idle_seconds:
+        parser.error("Use separate trials to attribute suppression to permission and forced idle")
     args.report = args.report.resolve()
     if args.report.exists() or not args.report.parent.is_dir():
         parser.error("Choose a new private report path")
@@ -221,6 +370,8 @@ def main():
                 install(guest, apk, package)
                 installed.append(package)
             worker = WslJob()
+            if args.job_feed:
+                seed_standalone_inbox(guest, args, directory)
             admit, abandoned = Event(), Event()
 
             def queued(binding, started):
@@ -229,7 +380,9 @@ def main():
                 worker.release.set()
                 return worker(binding, started)
 
-            with Server(args.ntfy_exe, directory) as server, Bridge(directory, queued) as bridge:
+            with Server(args.ntfy_exe, directory) as server, Bridge(directory, queued, enable_inbox=args.job_feed) as bridge:
+                if args.job_feed:
+                    bridge.inbox.grant("phone", "demo")
                 try:
                     report = exercise(guest, args, bridge, worker, server, admit)
                 finally:

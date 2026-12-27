@@ -4,9 +4,9 @@ An integration workspace for [AL’s Terminal](https://github.com/clickbytes/AL)
 
 **Available in the lab today** — start a synthetic Ubuntu job, receive an Android notification when it fails, and tap it to see the result. The phone can also recover missed project events, preview a typed Polish test request, or send a fixed follow-up to the original Codex thread. These flows run on a private emulator connection. The [project view](docs/REMOTE-WORK.md#open-linked-project-evidence) brings a GitHub issue, decision, workflow run and pull request together in one offline page.
 
-<a href="docs/images/android-action-preview.png"><img src="docs/images/android-action-preview.png" width="225" alt="Android preview showing the selected project, Windows test machine, repository and commit before confirmation"></a>
+<a href="docs/images/android-failed-job.png"><img src="docs/images/android-failed-job.png" width="225" alt="An Android notification opened a failed Ubuntu job, showing exit code 23, its project, machine and Git revision"></a> <a href="docs/images/android-action-preview.png"><img src="docs/images/android-action-preview.png" width="225" alt="Android preview showing the selected project, Windows test machine, repository and commit before confirmation"></a>
 
-*The Android lab resolves an editable instruction to a machine and commit. Editing the instruction requires a fresh preview.*
+*On the left, tapping a notification opens the failed job. On the right, the phone resolves an editable instruction to a machine and commit before sending it.*
 
 The Windows terminal is pinned as a Git submodule. On Linux, the [window experiment](tests/lab/linux_window/README.md) shows its terminal renderer displaying real shell output on X11.
 
@@ -41,6 +41,16 @@ git submodule status --recursive
 Already cloned without submodules? Run `git submodule update --init --recursive` from the root. A space before the commit hash means the checkout matches the recorded revision. A minus means it needs initialization. A plus means the revision differs.
 
 For a Windows build, follow the README in `components/terminal`. If you only need the terminal, you can [use AL independently](https://github.com/clickbytes/AL#readme).
+
+### Try a job without a VM
+
+With Git and Python 3.12 or newer, point your temporary directory at writable lab storage outside the checkout. Run this command from the platform root.
+
+```sh
+python -B tests/lab/check_jobs.py
+```
+
+The check launches two synthetic jobs in disposable Git checkouts. One passes, one exits with code 23, and a request for the wrong revision is rejected before the process starts. To inspect real project work, [generate the project view](docs/REMOTE-WORK.md#open-linked-project-evidence) and open the resulting HTML on a desktop or phone.
 
 ## Find your way around
 

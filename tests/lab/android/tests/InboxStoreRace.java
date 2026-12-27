@@ -20,9 +20,83 @@ public final class InboxStoreRace {
         rejectInvalidScope();
         surviveFailedDenial(1);
         surviveFailedDenial(2);
+        independentPreferences();
+        changedGrantReplacesCache();
+        failedBoundaryCannotRestoreOldGrant();
         System.out.println("PASS stale and current pages rejected after denial; new approved sync starts empty");
         System.out.println("PASS project mismatch, incomplete scope and duplicate identity rejected");
         System.out.println("PASS failed denial commit is purged; double write failure stays hidden after restart");
+        System.out.println("PASS store-specific writers and denial; grant change starts from an empty authorized boundary");
+    }
+
+    private static void independentPreferences() throws Exception {
+        FakePreferences disk = new FakePreferences();
+        InboxStore left = new InboxStore(disk.preferences());
+        InboxStore same = new InboxStore(disk.preferences());
+        InboxStore right = new InboxStore(new FakePreferences().preferences());
+        left.begin();
+        try {
+            expect(InboxStore.StateChanged.class, same::begin);
+            InboxStore.Snapshot pending = right.begin();
+            try {
+                same.deny();
+                require(left.read().denied());
+                require(right.savePage(pending, page(0, 1, entry("alpha", 1))).caughtUp());
+                require(!right.read().denied() && right.read().cursor() == 1);
+            } finally {
+                right.release();
+            }
+        } finally {
+            left.release();
+        }
+    }
+
+    private static void changedGrantReplacesCache() throws Exception {
+        FakePreferences disk = new FakePreferences();
+        InboxStore store = new InboxStore(disk.preferences());
+        try {
+            store.savePage(store.begin(), page(0, 1, entry("alpha", 1)));
+        } finally {
+            store.release();
+        }
+        try {
+            var old = store.begin();
+            JSONObject boundary = new JSONObject().put("project", "alpha").put("grantStart", 1);
+            expect(JSONException.class, () -> store.savePage(old,
+                    new JSONObject(boundary.toString()).put("entries", new JSONArray())));
+            var start = store.savePage(old, boundary);
+            require(!start.caughtUp() && start.snapshot().entries().length() == 0);
+            require(start.snapshot().cursor() == 1 && start.snapshot().grantStart() == 1);
+            var saved = store.savePage(start.snapshot(), page(1, 2, entry("alpha", 2)));
+            require(saved.caughtUp() && saved.snapshot().entries().length() == 1);
+        } finally {
+            store.release();
+        }
+        var reopened = new InboxStore(disk.reopen().preferences()).read();
+        require(reopened.grantStart() == 1 && reopened.cursor() == 2 && reopened.entries().length() == 1);
+        require(reopened.entries().getJSONObject(0).getLong("sequence") == 2);
+    }
+
+    private static void failedBoundaryCannotRestoreOldGrant() throws Exception {
+        FakePreferences disk = new FakePreferences();
+        InboxStore store = new InboxStore(disk.preferences());
+        try {
+            store.savePage(store.begin(), page(0, 1, entry("alpha", 1)));
+        } finally {
+            store.release();
+        }
+        try {
+            var old = store.begin();
+            disk.failedCommits = 3;
+            expect(java.io.IOException.class, () -> store.savePage(old,
+                    new JSONObject().put("project", "alpha").put("grantStart", 1)));
+            expect(InboxStore.StateChanged.class, () -> store.finish(old));
+            require(store.read().denied() && store.read().entries().length() == 0);
+        } finally {
+            store.release();
+        }
+        var reopened = new InboxStore(disk.reopen().preferences()).read();
+        require(reopened.pending() && reopened.entries().length() == 0);
     }
 
     private static void raceAgainstDenial() throws Exception {
@@ -104,9 +178,6 @@ public final class InboxStoreRace {
         }
 
         // Simulate process death: reload only durable values, without in-process denial.
-        var denied = InboxStore.class.getDeclaredField("deniedInProcess");
-        denied.setAccessible(true);
-        denied.setBoolean(null, false);
         InboxStore.Snapshot reopened = new InboxStore(disk.reopen().preferences()).read();
         require(reopened.cursor() == 0 && reopened.entries().length() == 0);
         require(failures == 1 ? reopened.denied() : reopened.pending());
@@ -149,6 +220,7 @@ public final class InboxStoreRace {
     private static final class FakePreferences {
         private final Map<String, Object> durable = new HashMap<>();
         private final Map<String, Object> memory = new HashMap<>();
+        private final SharedPreferences preferences = createPreferences();
         private int failedCommits;
 
         FakePreferences reopen() {
@@ -159,8 +231,14 @@ public final class InboxStoreRace {
         }
 
         SharedPreferences preferences() {
+            return preferences;
+        }
+
+        private SharedPreferences createPreferences() {
             return (SharedPreferences) Proxy.newProxyInstance(getClass().getClassLoader(),
                     new Class<?>[] {SharedPreferences.class}, (proxy, method, args) -> switch (method.getName()) {
+                        case "hashCode" -> System.identityHashCode(proxy);
+                        case "equals" -> proxy == args[0];
                         case "getString", "getBoolean" -> memory.getOrDefault(args[0], args[1]);
                         case "edit" -> editor();
                         default -> throw new UnsupportedOperationException(method.getName());
