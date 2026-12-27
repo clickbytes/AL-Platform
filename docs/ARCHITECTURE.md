@@ -165,6 +165,20 @@ Assume the laptop is typing and a paired phone opens the same session. Pairing e
 
 An agent-specific prompt or approval needs an adapter that binds the action to the intended run and request. Without that support, expose only the permitted terminal view. An approval for one request must never authorize the next request.
 
+## Mobile implementation map
+
+A job operation identifies one requested run. A provider thread identifies a conversation that can span several operations. A transport peer identifies a device. Each identifier has a different owner.
+
+| User action | Start reading here | Contract to preserve | First check |
+| --- | --- | --- | --- |
+| Start or recover a job | [Android job screen](../tests/lab/android/MainActivity.java), [bridge](../tests/lab/mobile_bridge.py), [operation store](../tests/lab/operations.py) | Reserve the operation before launch. Recover a lost reply by reading the same attempt. Count actual starts. | [Job HTTP tests](../tests/lab/test_mobile_bridge.py) |
+| Open an alert or a missed event | [Notification outbox](../tests/lab/ntfy/outbox.py), [job link](../tests/lab/android/JobLinkActivity.java), [inbox](../tests/lab/inbox/__init__.py) | The alert contains an opaque reference. Verify access before showing a result. Inbox access can be revoked independently of job access. | [Inbox HTTP tests](../tests/lab/test_inbox_http.py), [Android push scenario](../tests/lab/check_android_push.py) |
+| Edit or cancel an instruction | [Voice screen](../tests/lab/android/VoiceActivity.java), [preview and confirmation](../tests/lab/voice_http.py) | An edit invalidates approval. An ambiguous target or cancellation starts zero workers. Explicit confirmation dispatches the action. | [Voice HTTP tests](../tests/lab/test_voice_http.py) |
+| Reply to a conversation | [Handoff screen](../tests/lab/android/HandoffActivity.java), [provider bridge](../tests/lab/provider_handoff/server.py) | Bind the action to the original host, checkout, revision and thread. Refresh a saved result after a lost reply. Keep provider credentials on the host. | [Handoff tests](../tests/lab/provider_handoff/test_handoff.py) |
+| Connect the tablet | [Paired route](../tests/lab/iroh_transport/paired/README.md), [Android HTTP client](../tests/lab/android/LabApi.java) | Check the paired peer before connecting to either loopback service. The job API still checks its own grant. A reconnect must preserve the operation ID. | Run `cargo test --locked` in the paired-route crate with an external target directory. |
+
+The default Android client uses device loopback for the job API. The paired route carries that API and ntfy separately. The optional HTTPS build binds the client to a configured origin. The [field procedure](TEST-LAB.md#physical-android-field-trial) identifies the steps that need a person and real hardware. Remote terminal input belongs to the [session handoff design](#device-handoff-and-recovery) and has a separate writer lease.
+
 ## Work ownership
 
 Use the [isolated lab guide](TEST-LAB.md) for repeatable comparisons. A candidate application, network route or terminal bridge needs evidence for the capability it claims. An agent chat working from a phone proves neither native terminal attachment nor reliable background delivery.

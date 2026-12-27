@@ -1,6 +1,6 @@
 # Supervising a project away from the desk
 
-This is the proposed user experience for [AL Platform](../README.md). The checkout includes the standalone Windows terminal and a [headless integration lab](TEST-LAB.md). In the lab you can open a failed Ubuntu job from an Android notification, recover missed events and continue a host-owned Codex conversation from an emulator. The scenarios below also describe capabilities under design, including physical-phone dictation and scheduled actions across machines.
+This is the proposed user experience for [AL Platform](../README.md). The checkout includes the standalone Windows terminal and a [headless integration lab](TEST-LAB.md). In the lab a physical Android tablet can open a failed Ubuntu job from a notification, recover a muted project event and retrieve the original host-owned Codex conversation. The [mobile implementation map](ARCHITECTURE.md#mobile-implementation-map) links each action to its client, host and first test. The scenarios below also describe capabilities under design, including physical-phone dictation and scheduled actions across machines.
 
 ## Start with the project
 

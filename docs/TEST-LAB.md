@@ -218,6 +218,122 @@ The driver counts new `notification_enqueue` events for the lab package independ
 
 The driver removes the test APK and reverse mapping. Stop the disposable AVD, its ADB server and the dedicated guest after the run. Keep failed diagnostic directories private. The optional `--captures` flag writes screenshots to an existing private directory, including the notification shade. Inspect them locally. This experiment covers a simulated lost acknowledgement and reconnect. It uses no cloud push service, voice recognition or live model account.
 
+### Physical Android field trial
+
+Use the [Android job prerequisites](#recover-a-job-from-android), the default loopback APK, the pinned ntfy executable and Android APK in the [delivery matrix](#delivery-matrix). Keep the emulator drivers on disposable AVDs. For a personal device, use a dedicated test profile or an owner-approved lab installation. Record which apps, topic, notification settings, network and debugging state belong to this trial before changing them.
+
+**Start the host.** From the repository root in PowerShell, set `NTFY_EXE` to the verified ntfy executable and `LAB_OUT` to a private, existing build-drive directory outside shared, backed-up or synced folders. This example connects the same [Ubuntu worker](../tests/lab/wsl_job.py), [job bridge](../tests/lab/mobile_bridge.py) and [durable outbox](../tests/lab/ntfy/outbox.py) used by the automated checks. For dictation, also set `$env:FIELD_VOICE = '1'` and select a user-owned NTFS directory for `LAB_OUT`. The [voice worker](../tests/lab/check_android_voice.py) creates a real checkout and checks its ownership with isolated Git settings. The host chooses free loopback ports and waits for the operator before starting the submitted Ubuntu job.
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path tests/lab).Path
+python -B -u -c @'
+import json, os, secrets, shutil, tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Event
+from check_android_push import publish
+from check_android_voice import VoiceWorker, targets
+from mobile_bridge import Bridge
+from ntfy.isolated import Server
+from ntfy.outbox import Outbox
+from wsl_job import WslJob
+
+work = Path(tempfile.mkdtemp(prefix="field-", dir=os.environ["LAB_OUT"]))
+ready = work / "enrollment.json"
+print("Private trial directory:", work)
+admit, stop = Event(), Event()
+worker = WslJob()
+voice = VoiceWorker(work) if os.getenv("FIELD_VOICE") == "1" else None
+worker.release.set()
+
+def queued(binding, started):
+    admit.wait()
+    if stop.is_set():
+        raise RuntimeError("Trial closed before admission")
+    return worker(binding, started)
+
+with Server(os.environ["NTFY_EXE"], work) as push, Bridge(
+    work, queued, enable_inbox=True, enable_voice=voice is not None, voice_worker=voice
+) as api:
+    if voice:
+        api.voice.target_catalog = lambda: [targets()[0], voice.target.copy()]
+    api.inbox.grant("phone", "demo")
+    operation = api.target["operationId"]
+    outbox = Outbox(work / "outbox.sqlite")
+    ready.write_text(json.dumps(dict(apiPort=api.http.server_port, ntfyPort=push.port,
+        topic=push.topic, ticket=api.ticket, target=api.target)), encoding="utf-8")
+    print("Enrollment file:", ready)
+    completion_sent = verification_attempted = False
+    try:
+        while True:
+            action = input("release-job / status / verify-alert / revoke / quit > ").strip()
+            if action == "quit":
+                break
+            if action == "release-job" and api.future is not None:
+                admit.set()
+                job = api.future.result(timeout=90)
+                assert job == dict(api.target, status="failed", exitCode=23)
+                began = datetime.now(timezone.utc).isoformat()
+                receipt = outbox.deliver(push, "job-exit", operation)
+                assert receipt["status"] == "sent" and receipt == outbox.deliver(push, "job-exit", operation)
+                completion_sent = True
+                print("Completion:", began, job["status"], job["exitCode"])
+            elif action == "status":
+                print("Submissions, Ubuntu starts, voice starts, lookups:",
+                      len(api.submissions), len(worker.starts), len(voice.starts) if voice else "off", api.lookups)
+            elif action == "verify-alert" and completion_sent and not verification_attempted:
+                verification_attempted = True
+                print("Verification alert:", datetime.now(timezone.utc).isoformat())
+                publish(push, operation, "A connection check is ready")
+            elif action == "revoke":
+                api.inbox.revoke("phone", "demo")
+                api.ticket = secrets.token_hex(16)
+                print("Job, inbox and voice access revoked")
+            else:
+                print("Action unavailable. Submit the lab job before release-job.")
+    finally:
+        stop.set()
+        admit.set()
+        api.inbox.revoke("phone", "demo")
+        api.ticket = secrets.token_hex(16)
+        ready.unlink(missing_ok=True)
+shutil.rmtree(work)
+'@
+```
+
+**Enroll the tablet.** Open a second PowerShell terminal. Copy the enrollment file location from the first terminal. Set `$serial` to the exact authorized wireless device from `adb devices -l`. Keep the enrollment JSON, topic, ticket and device identifiers local. Install the two test APKs in the selected Android user if absent. Use the existing ntfy installation only when the owner approves adding a test subscription. Use a fresh AL lab installation or disposable profile for each new job fixture; the app retains its original ticket and operation when reopened.
+
+```powershell
+$field = Get-Content -Raw -LiteralPath (Read-Host 'Enrollment file') | ConvertFrom-Json
+$serial = Read-Host 'Authorized tablet serial'
+$userId = (adb -s $serial shell am get-current-user).Trim()
+adb -s $serial shell pm list packages --user $userId dev.al.lab
+adb -s $serial shell pm list packages --user $userId io.heckel.ntfy
+# If absent, install only the approved APKs for this user.
+# adb -s $serial install --user $userId <path-to-al-mobile-lab.apk>
+# adb -s $serial install --user $userId <path-to-ntfy-1.26.0-fdroid-release.apk>
+adb -s $serial reverse --list
+adb -s $serial reverse --no-rebind tcp:38765 ("tcp:" + $field.apiPort)
+adb -s $serial reverse --no-rebind tcp:38766 ("tcp:" + $field.ntfyPort)
+$subscription = "ntfy://127.0.0.1:38766/$($field.topic)?secure=false"
+adb -s $serial shell am start --user $userId -W -a android.intent.action.VIEW -d $subscription -p io.heckel.ntfy
+adb -s $serial shell am start --user $userId -W -n dev.al.lab/.MainActivity --es ticket $field.ticket --ez projectInbox true
+```
+
+Check each reverse command succeeded before continuing. Preserve any pre-existing mapping. Use a device with both loopback ports available if another process owns one. In ntfy allow notifications for the trial and check that the subscription is active. In AL tap **Run tests** once. **No reply received** is expected because the fixture deliberately drops the first acknowledgement. In the host terminal `status` must show one submission and zero starts before `release-job`. This command admits that one queued child and waits for its exit.
+
+| Trial | Operator action and acceptance |
+|---|---|
+| Wi-Fi, visible alert | Go Home and enter `release-job` on the host. Tap **A project needs attention**. Compare project, machine, operation and Git revision with `$field.target`, and the failure with exit 23. Open the saved job from the launcher and sync **Project inbox**. Expect one completion event. Record host publish time, first device observation and the number of job starts. |
+| Locked screen | Use a fresh fixture and enrollment. Lock the device normally before `release-job`. Confirm that Android posted the ntfy alert while the device is still locked and after the host recorded the completion. Check visibility and timing separately. Waking first establishes only post-wake recovery. Let the owner unlock the screen. |
+| Muted alerts | On a fresh trial, mute only the test topic, or disable ntfy notifications if this is a dedicated test installation. Record which control was used. Run the job and observe the muted interval. Open the launcher, sync **Project inbox** and check the same operation. In the host terminal enter `revoke`. Sync must show denied with zero events; **Back** must deny the job automatically. Restore the original notification setting. |
+| Polish dictation | Start `dev.al.lab/.VoiceActivity` using the same `am start` command with `--es ticket $field.ticket`. The owner speaks through their chosen keyboard microphone, reviews the Polish transcript, corrects it, opens **Podgląd** and taps **Anuluj**. Compare `status` before and after cancellation. For one confirmed fixed Windows action use “Uruchom testy projektu Build Tools na windows-lab.” Check the exact revision in the preview and one voice start after **Zatwierdź**. Record recognition, typed corrections and any ambiguous target separately from execution. |
+| Away from home | Keep the host running. Remove only the two reverse mappings made above. Start the [paired Iroh helpers](../tests/lab/iroh_transport/paired/README.md) with `$field.apiPort` and `$field.ntfyPort` as the host's two destinations. Both device listeners use the original loopback ports. Confirm there are no trial ADB mappings, then disconnect wireless debugging. The owner selects a separate hotspot on the tablet. Check status and sync the same operation there. Enter `verify-alert` on the host and tap **A connection check is ready**. Record this as a separate verification alert for the existing operation. Record hotspot backhaul or native cellular and whether any reconnect/restart was needed. Turning Wi-Fi off and reconnecting to the same network measures recovery on one network. |
+
+The [provider handoff driver](../tests/lab/check_android_provider.py) and [host handler](../tests/lab/provider_handoff/server.py) implement a separate one-thread fixture. Its CLI enforces a disposable AVD. To integrate the thread on physical hardware, bind the handler to the selected synthetic checkout and provider thread, expose its `/followup` and `/followup/<operation>` routes behind the same private API origin, and retain its separate ticket. The physical multi-service dispatcher and automatic Android background service are currently unshipped. For continuity evidence cold-open `dev.al.lab/.HandoffActivity` with the original `--es` extras `ticket`, `operation`, `project`, `role`, `sha` and `session`. The session extra is the public session label from the binding. Tap **Refresh** and compare the returned synthetic label and host execution count with the original turn.
+
+**Reset.** Record the results before closing the fixture. Enter `revoke`, stop the two owned Iroh helpers, remove their generated keys and ticket, and enter `quit` to shut down the loopback services. Use `adb reverse --remove tcp:38765` and `adb reverse --remove tcp:38766` with the original `-s $serial` only for mappings this trial still owns. Unsubscribe the test topic, remove only APKs installed by this trial for the selected user, and restore the owner's network, notification and debugging settings. An exception preserves the unique trial directory for local diagnosis. Stop the route, verify its two upstream listeners have closed, and remove only that trial directory after inspection. Keep the physical results and remaining operator-only checks in [#11](https://github.com/clickbytes/AL-Platform/issues/11). Record actual speech separately in [#14](https://github.com/clickbytes/AL-Platform/issues/14).
+
 ### Delivery matrix
 
 The [self-hosted notification driver](../tests/lab/check_android_push.py) uses the upstream ntfy 2.39.0 Windows executable, the upstream Android 1.26.0 `fdroid-release` APK and the AL lab APK. Pass the standard private ADB arguments, `--apk`, `--ntfy-exe`, `--ntfy-apk` and a new `--report` path. It starts ntfy on loopback with an ephemeral write-only publisher and one anonymous read-only synthetic topic. An actual Ubuntu child exits 23 while the phone is on the home screen. Its notification carries an opaque link. Tapping the link rechecks the saved job on the AL host. A different operation ID is rejected locally and a revoked ticket denies the next tap. The ntfy foreground subscription uses a second private reverse mapping. Obtain the pinned artifacts from the [ntfy server release](https://github.com/binwiederhier/ntfy/releases/tag/v2.39.0) and [Android release](https://github.com/binwiederhier/ntfy-android/releases/tag/v1.26.0).

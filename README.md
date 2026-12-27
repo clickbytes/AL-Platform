@@ -56,6 +56,7 @@ The check launches two synthetic jobs in disposable Git checkouts. One passes, o
 
 | Goal | Start here |
 | --- | --- |
+| Make a first mobile change and find its tests | [Mobile implementation map](docs/ARCHITECTURE.md#mobile-implementation-map) and [lab epic](https://github.com/clickbytes/AL-Platform/issues/8) |
 | Understand the components and data ownership | [Platform architecture](docs/ARCHITECTURE.md) |
 | Understand the terminal runtime | [AL architecture](https://github.com/clickbytes/AL/blob/main/docs/ARCHITECTURE.md) |
 | Explore the extension model | [ModuleApps](https://github.com/clickbytes/AL/blob/main/docs/MODULEAPPS.md) |
