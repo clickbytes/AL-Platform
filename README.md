@@ -2,7 +2,7 @@
 
 An integration workspace for [AL’s Terminal](https://github.com/clickbytes/AL) and the tools around it. The aim is to let you follow a GitHub issue from its design notes to a running agent, inspect its tests and resume work from another device.
 
-**Available today** — a pinned checkout of the Windows terminal, its session host and their documentation. The platform has no separate installer or network service. Boards, knowledge search, remote access and mobile clients are design proposals.
+**Available today** — a pinned checkout of the Windows terminal, its session host and their documentation. The [isolated lab](docs/TEST-LAB.md#recover-a-job-from-android) also includes an Android test app that can start one synthetic Ubuntu job and retrieve the result after a lost reply. The platform has no separate installer or production network service.
 
 ## How the pieces fit together
 
@@ -17,6 +17,7 @@ The terminal remains a complete local application. Projects, workspaces, panes, 
 | Who can act on it now? | [Device handoff and recovery](docs/ARCHITECTURE.md#device-handoff-and-recovery) |
 | How would a voice request become a reviewed change? | [Remote project workflows](docs/REMOTE-WORK.md) |
 | Where can GUI tests run without disturbing the operator? | [Isolated test lab](docs/TEST-LAB.md) |
+| Can the phone recover a job after the connection drops? | [Android and Ubuntu test](docs/TEST-LAB.md#recover-a-job-from-android) |
 
 The [research summary](https://github.com/clickbytes/AL-Platform/issues/3#issuecomment-8123613790) compares existing tools for agents, notifications and automation. The [lab epic](https://github.com/clickbytes/AL-Platform/issues/8) tracks device verification. Neither the tools nor the guest images are bundled with this checkout.
 

@@ -1,0 +1,141 @@
+"""Disposable localhost fault-injection server for one preconfigured lab action."""
+
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import secrets
+from threading import Thread
+
+from operations import Operations
+
+# Deterministic Git fixture produced by check_jobs.make_checkout(root, "first").
+TARGET = dict(project="demo", machine="ubuntu-lab", sha="ac608b5540a43a6cd1b097717b2da17eaf77a81f")
+
+
+def unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate key")
+    return result
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass  # Keep requests, operation IDs and tickets out of logs.
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(5)
+
+    def reply(self, status, body=None):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def authorized(self):
+        tickets = self.headers.get_all("X-Lab-Ticket", [])
+        if len(tickets) == 1 and secrets.compare_digest(
+                tickets[0].encode(), self.server.bridge.ticket.encode()):
+            return True
+        self.reply(403)
+        return False
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        bridge = self.server.bridge
+        if self.path == "/target":
+            return self.reply(200, bridge.target)
+        if self.path == "/jobs/" + bridge.target["operationId"]:
+            row = bridge.store.get(bridge.target["operationId"])
+            if row:
+                bridge.lookups.append(row["status"])
+                return self.reply(200, row)
+        self.reply(404)
+
+    def read_binding(self):
+        lengths = self.headers.get_all("Content-Length", [])
+        if ("Transfer-Encoding" in self.headers or self.headers.get_content_type() != "application/json"
+                or len(lengths) != 1 or not re.fullmatch(r"[1-9][0-9]{0,3}", lengths[0])):
+            raise ValueError("expected bounded JSON")
+        raw = self.rfile.read(int(lengths[0]))
+        if len(raw) != int(lengths[0]):
+            raise ValueError("incomplete body")
+        binding = json.loads(raw.decode("utf8"), object_pairs_hook=unique_fields)
+        if (not isinstance(binding, dict) or binding.keys() != self.server.bridge.target.keys()
+                or not all(isinstance(v, str) for v in binding.values())):
+            raise ValueError("invalid binding")
+        return binding
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        if self.path != "/jobs":
+            return self.reply(404)
+        try:
+            binding = self.read_binding()
+        except (ValueError, RecursionError):
+            return self.reply(400)
+        bridge = self.server.bridge
+        if binding != bridge.target:
+            return self.reply(409)
+        bridge.submissions.append(binding["operationId"])
+        created, row = bridge.store.reserve(binding)
+        if not created:
+            return self.reply(200, row)
+        bridge.future = bridge.pool.submit(bridge.execute, binding)
+        # Lose the first reply on purpose, after the durable admission decision.
+        self.close_connection = True
+
+
+class LabServer(ThreadingHTTPServer):
+    # Drain accepted handlers before shutting down the single worker.
+    daemon_threads = False
+
+
+class Bridge:
+    """One controller per private directory. Reservations survive bridge restarts."""
+
+    def __init__(self, directory, worker):
+        directory = Path(directory)
+        self.store = Operations(directory / "jobs.db")
+        identity = directory / "operation"
+        if not identity.exists():
+            with identity.open("x", encoding="ascii") as output:
+                output.write(secrets.token_hex(16))
+        key = identity.read_text("ascii")
+        if not re.fullmatch("[0-9a-f]{32}", key):
+            raise ValueError("invalid operation file")
+        self.target = dict(TARGET, operationId=key)
+        self.ticket = secrets.token_hex(16)
+        self.worker = worker
+        self.future = None
+        self.lookups = []
+        self.submissions = []
+
+    def execute(self, binding):
+        key = binding["operationId"]
+        # An interrupted worker leaves an uncertain reservation. Never relaunch it.
+        code = self.worker(binding, lambda: self.store.started(key))
+        return self.store.finish(key, code)
+
+    def __enter__(self):
+        self.http = LabServer(("127.0.0.1", 0), Handler)
+        self.http.bridge = self
+        self.url = "http://127.0.0.1:" + str(self.http.server_port)
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.thread = Thread(target=self.http.serve_forever, args=(0.05,), daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.http.shutdown()
+        self.thread.join()
+        self.http.server_close()
+        self.pool.shutdown()

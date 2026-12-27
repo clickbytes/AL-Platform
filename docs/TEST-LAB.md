@@ -132,6 +132,35 @@ adb -P PORT -s SERIAL shell cmd notification list
 
 Poll for the exact tag with a bounded timeout. If the result is unclear, check the active records in `dumpsys notification` inside the disposable guest. Ignore history and avoid saving the full dump. Record elapsed time from ADB post to observation and the presence of the tag. A successful post command alone cannot confirm registration. Even an active tag cannot confirm visible presentation, remote delivery or a working tap destination. Use distinct tags for the awake, idle and manually forwarded job cases.
 
+### Recover a job from Android
+
+The [test app](../tests/lab/android/MainActivity.java) and [driver](../tests/lab/check_mobile.py) exercise one synthetic operation. Use a disposable emulator with no personal data. A Windows loopback bridge accepts one predetermined binding and runs the fixture through HAPI in a dedicated WSL2 distribution. It has no endpoint for command strings or project files. The test uses cleartext HTTP over a local ADB reverse mapping and a disposable ticket. Never expose the server on a network or use real credentials.
+
+Run the portable [reservation](../tests/lab/test_operations.py) and [HTTP](../tests/lab/test_mobile_bridge.py) tests first. They need Python 3.12+ and a writable temporary directory outside the checkout.
+
+```sh
+python -B -m unittest discover -s tests/lab -p "test_*.py" -v
+```
+
+For the device test, prepare the following environment.
+
+1. Use the [HAPI guest setup](#optional-hapi-integration-check) in a dedicated Ubuntu WSL2 distribution named `AL-Platform-Lab`. Verify the lab user, disabled host drive mounts and disabled Windows interop. The [WSL driver](../tests/lab/wsl_job.py) creates a loopback-only network namespace as guest root and drops to the `lab` account before receiving code. It copies four trusted fixture files through standard input. The [guest worker](../tests/lab/ubuntu_worker.py) creates a fresh Git checkout, checks its revision and starts the fixed child.
+2. Use PowerShell 7, Python, JDK 21, the Android 36 platform, Build Tools 36.0.0, platform tools and `rtk` on Windows. Set `ANDROID_SDK_ROOT` to the SDK. Set `LAB_OUT`, `TEMP` and `TMP` to existing private directories on the lab storage drive outside the checkout. The build creates a disposable test signing key and intermediate files under `LAB_OUT`. Never use the test key for distribution.
+3. Use a fresh, unlocked Android 16 Google APIs x86_64 emulator in English with an AVD name starting with `AL_Test_` followed by ten lowercase hexadecimal characters. Follow the [headless setup](#android-and-notification-delivery). Use the dedicated ADB port and the serial and AVD name verified in the previous section. Leave the guest port 38765 free. Set `LAB_ADB_PORT`, `LAB_SERIAL` and `LAB_AVD` accordingly.
+
+```powershell
+pwsh -NoProfile -File tests/lab/android/build.ps1 -Sdk $env:ANDROID_SDK_ROOT -OutDir $env:LAB_OUT
+python -B tests/lab/check_mobile.py --adb "$env:ANDROID_SDK_ROOT/platform-tools/adb.exe" `
+  --port $env:LAB_ADB_PORT --serial $env:LAB_SERIAL --avd $env:LAB_AVD `
+  --apk "$env:LAB_OUT/al-mobile-lab.apk" --report "$env:LAB_OUT/recovery.json"
+```
+
+The driver checks the AVD name before installing the APK. It grants the notification permission to the test package, forwards the guest socket and presses **Run tests**. The client saves the operation before sending. The [bridge](../tests/lab/mobile_bridge.py) commits the [reservation](../tests/lab/operations.py) and deliberately closes the first POST without replying. Duplicate requests read the same row. Only the first insertion schedules work. A reserved or running row without a terminal result after a crash requires investigation. The lab never restarts it automatically.
+
+The test waits for a verified child start, removes the connection and force-stops the client before releasing the child. After exit 23 it waits for Android's package notification cleanup event before reconnecting. On reopening, the client retrieves the original failure and posts a generic local alert. Tapping the notification in the Android shade must fetch the result again and display the same operation, machine, project and full Git revision. A passing test has one matching POST, one verified child start and two status reads.
+
+The driver removes the test APK and reverse mapping. Stop the disposable AVD, its ADB server and the dedicated guest after the run. Keep failed diagnostic directories private. The optional `--captures` flag writes screenshots to an existing private directory, including the notification shade. Inspect them locally. This experiment covers a simulated lost acknowledgement and reconnect. It uses no cloud push service, voice recognition or live model account.
+
 ### Delivery matrix
 
 | Condition | What to check |

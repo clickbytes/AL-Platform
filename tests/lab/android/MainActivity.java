@@ -1,0 +1,283 @@
+package dev.al.lab;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.view.View;
+import android.view.WindowInsets;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+public final class MainActivity extends Activity {
+    private static final int PAPER = Color.rgb(247, 249, 253);
+    private static final int INK = Color.rgb(20, 33, 54);
+    private static final int MUTED = Color.rgb(60, 76, 100);
+    private static final int ACCENT = Color.rgb(28, 73, 135);
+    private static final String CHANNEL = "job-alerts";
+    private static final String OPEN_JOB = "dev.al.lab.OPEN_JOB";
+    private static final String TICKET = "ticket";
+    private static final String SAVED_BINDING = "binding";
+    private static final String NOTICE_TOKEN = "notice-token";
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private SharedPreferences state;
+    private LabApi api;
+    private LabApi.Binding binding;
+    private LinearLayout content;
+    private boolean details;
+    private int request;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        createContent();
+        state = getSharedPreferences("lab", MODE_PRIVATE);
+        String ticket = state.getString(TICKET, null);
+        if (ticket == null) {
+            ticket = getIntent().getStringExtra(TICKET);
+            if (ticket == null || !ticket.matches("[0-9a-fA-F]{32}")) {
+                screen("AL Lab", "Start the lab with a valid ticket.", null, null);
+                return;
+            }
+            if (!state.edit().putString(TICKET, ticket).commit()) {
+                screen("AL Lab", "The lab ticket could not be saved.", null, null);
+                return;
+            }
+        }
+        api = new LabApi(ticket);
+        String saved = state.getString(SAVED_BINDING, null);
+        if (saved == null) {
+            loadTarget();
+            return;
+        }
+        try {
+            binding = LabApi.Binding.fromJson(new JSONObject(saved));
+        } catch (JSONException ex) {
+            screen("AL Lab", "The saved attempt could not be read.", null, null);
+            return;
+        }
+        details = isNoticeTap(getIntent());
+        refresh();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (binding != null && state.contains(SAVED_BINDING)) {
+            details = isNoticeTap(intent);
+            refresh();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        worker.shutdownNow();
+        super.onDestroy();
+    }
+
+    private void loadTarget() {
+        screen("Test run", "Getting the lab target…", null, null);
+        run(() -> {
+            LabApi.Binding target = api.target();
+            return () -> {
+                binding = target;
+                screen("Test run", "Ready to run", "Run tests", this::submit);
+            };
+        }, () -> screen("Test run", "The lab target is unavailable.", "Try again", this::loadTarget));
+    }
+
+    private void submit() {
+        if (state.contains(SAVED_BINDING)) {
+            refresh();
+            return;
+        }
+        LabApi.Binding selected = binding;
+        try {
+            if (!state.edit().putString(SAVED_BINDING, selected.toJson().toString()).commit()) {
+                screen("Test run", "The attempt could not be saved.", null, null);
+                return;
+            }
+        } catch (JSONException ex) {
+            screen("Test run", "The attempt could not be saved.", null, null);
+            return;
+        }
+        screen("Test run", "Submitting the saved attempt…", null, null);
+        run(() -> {
+            api.submit(selected);
+            return this::refresh;
+        }, () -> screen("Test run", "No reply received", "Check status", this::refresh));
+    }
+
+    private void refresh() {
+        String title = details ? "Job details" : "Test run";
+        screen(title, "Checking the saved attempt…", null, null);
+        LabApi.Binding selected = binding;
+        run(() -> {
+            LabApi.Job job = api.status(selected);
+            return () -> {
+                String label = switch (job.status()) {
+                    case "reserved" -> "Reserved";
+                    case "running" -> "Running";
+                    case "failed" -> "Failed";
+                    case "passed" -> "Passed";
+                    default -> throw new IllegalStateException();
+                };
+                if (job.status().equals("failed")) {
+                    notifyFailure(selected);
+                }
+                screen(title, label, "Check status", this::refresh);
+                if (details && job.exitCode() != null) {
+                    text("Exit code " + job.exitCode(), 17, INK, true, 14);
+                }
+            };
+        }, () -> screen(title, "The saved attempt could not be verified.", "Check status", this::refresh));
+    }
+
+    private boolean isNoticeTap(Intent intent) {
+        String token = state.getString(NOTICE_TOKEN, null);
+        return OPEN_JOB.equals(intent.getAction())
+                && binding.operationId().equals(intent.getStringExtra("operationId"))
+                && token != null && token.equals(intent.getStringExtra(NOTICE_TOKEN));
+    }
+
+    private void notifyFailure(LabApi.Binding failed) {
+        if (state.contains(NOTICE_TOKEN)
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (!manager.areNotificationsEnabled()) {
+            return;
+        }
+        manager.createNotificationChannel(new NotificationChannel(
+                CHANNEL, "Job alerts", NotificationManager.IMPORTANCE_DEFAULT));
+        String token = UUID.randomUUID().toString();
+        if (!state.edit().putString(NOTICE_TOKEN, token).commit()) {
+            return;
+        }
+        Intent tap = new Intent(this, MainActivity.class)
+                .setAction(OPEN_JOB)
+                .putExtra("operationId", failed.operationId())
+                .putExtra(NOTICE_TOKEN, token);
+        PendingIntent open = PendingIntent.getActivity(this, 1, tap, PendingIntent.FLAG_IMMUTABLE);
+        manager.notify(1, new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle("AL Lab")
+                .setContentText("A project needs attention")
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .build());
+    }
+
+    private void createContent() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(PAPER);
+        scroll.setFillViewport(true);
+        scroll.setOnApplyWindowInsetsListener((view, windowInsets) -> {
+            Insets insets = windowInsets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+            return WindowInsets.CONSUMED;
+        });
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(24), dp(28), dp(24), dp(20));
+        scroll.addView(content);
+        setContentView(scroll);
+    }
+
+    private void screen(String title, String status, String action, Runnable command) {
+        content.removeAllViews();
+        text(title, 30, INK, true, 0).setAccessibilityHeading(true);
+        text(status, 18, ACCENT, true, 8).setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        if (binding != null) {
+            field("Project", binding.project());
+            field("Machine", binding.machine());
+            field("Operation ID", binding.operationId());
+            field("Git SHA", binding.sha());
+        }
+        if (action != null) {
+            Button button = new Button(this);
+            button.setText(action);
+            button.setAllCaps(false);
+            button.setTextColor(Color.WHITE);
+            button.setBackgroundTintList(ColorStateList.valueOf(ACCENT));
+            button.setOnClickListener(v -> command.run());
+            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
+            layout.topMargin = dp(18);
+            content.addView(button, layout);
+        }
+    }
+
+    private void field(String label, String value) {
+        text(label, 13, MUTED, true, 13);
+        text(value, 16, INK, false, 2).setTextIsSelectable(true);
+    }
+
+    private TextView text(String value, int sizeSp, int color, boolean bold, int topDp) {
+        TextView view = new TextView(this);
+        view.setText(value);
+        view.setTextColor(color);
+        view.setTextSize(sizeSp);
+        if (bold) {
+            view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        }
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        layout.topMargin = dp(topDp);
+        content.addView(view, layout);
+        return view;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void run(LabRequest job, Runnable onError) {
+        int revision = ++request;
+        worker.execute(() -> {
+            Runnable result;
+            try {
+                result = job.execute();
+            } catch (java.io.IOException | JSONException ex) {
+                result = onError;
+            }
+            Runnable update = result;
+            runOnUiThread(() -> {
+                if (!isDestroyed() && request == revision) {
+                    update.run();
+                }
+            });
+        });
+    }
+
+    @FunctionalInterface
+    private interface LabRequest {
+        Runnable execute() throws java.io.IOException, JSONException;
+    }
+}
