@@ -95,6 +95,8 @@ Record every completed step. If a response is lost, reconcile the external state
 
 If verification fails, keep the parent change available for inspection and report the last successful step. Resetting a VM cannot undo an external write.
 
+Run `python -B tests/lab/test_git_publication.py` from the platform root to exercise the Git publication steps with two private, file-only remotes. The test publishes a seeded child and a parent task branch, opens a fresh recursive clone and retries using the approved commit. It also checks that a conflicting remote revision stops the retry. Set the temporary directory to an existing lab directory outside the checkout.
+
 [Git operation evidence and recovery cases](https://github.com/clickbytes/AL-Platform/issues/6#issuecomment-8123540440) · [Git submodule model](https://git-scm.com/docs/gitsubmodules)
 
 ## Integration choices
