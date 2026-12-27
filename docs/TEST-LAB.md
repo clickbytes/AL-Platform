@@ -83,6 +83,8 @@ Keep host-protocol results and screen observations separate. Link findings to [t
 
 ## Ubuntu and multi-machine routing
 
+The [offline selection test](../tests/lab/test_project_target.py) uses two checkouts named `demo`. Run `python -B tests/lab/test_project_target.py` from the repository root. The [resolver](../tests/lab/project_target.py) matches the project and role, optionally narrowed to an explicit machine. It requires exactly one match before checking the configured online flag. The selected row carries the repository identity, full Git SHA and machine-local path. Before dispatch, the runner still needs to acknowledge the operation and verify the actual checkout and revision.
+
 A Linux runner can execute a candidate's own tools independently of a native AL Linux host. The pinned AL runtime targets Windows.
 
 For a preliminary HAPI directory check in a single guest, use one loopback hub and two runners. Give each runner a separate `HOME`, `HAPI_HOME`, working directory and workspace root. Put a different Git checkout named `demo` under each root. Start the runners one at a time and record the new machine ID from `/api/machines` after each registration. Verify distinct IDs and live process IDs. For each machine, submit both absolute paths to `POST /api/machines/{id}/list-directory`. Require `success: true` only for its own path and a workspace denial for the other. Stop both runners using their own profiles. This checks only directory browsing.
