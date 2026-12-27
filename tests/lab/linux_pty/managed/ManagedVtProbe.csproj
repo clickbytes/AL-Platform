@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <UseAppHost>false</UseAppHost>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Devolutions.Terminal.Core" HintPath="$(CorePath)" />
+  </ItemGroup>
+  <Target Name="RequireTerminalCore" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(CorePath)')">
+    <Error Text="Set CorePath to the pinned Devolutions.Terminal.Core.dll from AL." />
+  </Target>
+</Project>

@@ -97,6 +97,16 @@ For a dispatch test across machines, use the following procedure.
 4. Disconnect the client after dispatch. Reconnect and retrieve the original operation. Verify a single execution. Repeat with the target offline and a second eligible machine online. Confirm the system does not silently redirect the write.
 5. For a Git operation, use local fixtures first. Create an empty child, add a seeded child, repeat the add, advance the child branch and check a fresh recursive clone. Simulate an unavailable child remote and restore it. Record the exact gitlink, staged paths and recoverable state. Live GitHub permission tests require a separately scoped fixture.
 
+### Linux PTY and terminal engine checks
+
+On Linux with Python 3.11 or later run `python3 -B tests/lab/linux_pty/probe.py`. The probe starts a child under a PTY, changes its size before and during client detachment, reattaches to the same process, reads its buffered output and checks EOF, exit status and process cleanup.
+
+To check the managed engine, build `tests/lab/linux_pty/managed/ManagedVtProbe.csproj` with .NET 10. Set the MSBuild property `CorePath` to the absolute path of the pinned `Devolutions.Terminal.Core.dll` and direct all output to the lab disk with `--artifacts-path`. Copy the complete build output to a private Linux test directory. Run `python3 -B tests/lab/linux_pty/managed/run.py /path/to/dotnet /path/to/ManagedVtProbe.dll`. The driver feeds actual PTY bytes into the engine and checks the screen cells, cursor, resize and history.
+
+### Review after a verified attempt
+
+Run `python -B -m unittest discover -s tests/lab -p "test_*.py" -v` to exercise the [review coordinator](../tests/lab/review_gate/gate.py). It uses separate implementation, test and review worktrees from one repository. A test worker records its exit code. Review requires the approved revision and clean worktrees. A durable reservation prevents a second start after a lost response. An interrupted reservation with an unknown result stays pending until reconciled.
+
 ## Android and notification delivery
 
 Use a disposable AVD profile on a physical test machine with its data and caches in the test storage area. For Firebase messaging, select an image with [Google APIs and suitable Play services](https://firebase.google.com/docs/cloud-messaging/android/client). Use a client build with working push registration. A private build can require different credentials from a store build.
@@ -204,6 +214,8 @@ adb -P PORT -s SERIAL shell cmd deviceidle get deep
 Wake the emulator and confirm normal power reporting and the active state before another trial. At teardown stop only the verified disposable AVD and its dedicated ADB server.
 
 ### Polish dictation fixtures
+
+From `tests/lab`, run `python -B -X utf8 -m voice` for the [typed preview experiment](../tests/lab/voice/__main__.py). Try **Uruchom testy projektu Łącznik API na ubuntu-lab.** Inspect the resolved project, machine, path and revision. Choose **Edytuj**, **Anuluj** or **Potwierdź**. The last choice emits the approved action as JSON. The CLI accepts trusted interactive test input. A speech client must deliver transcript text and the confirmation gesture through separate controls.
 
 Use synthetic project names and check the editable transcript against the resolved action. Record corrected identifiers separately from general transcription errors.
 
