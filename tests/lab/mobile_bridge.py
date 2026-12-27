@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 import secrets
-from threading import Thread
+from threading import Event, Thread
 
 from operations import Operations
 
@@ -43,6 +43,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(tickets) == 1 and secrets.compare_digest(
                 tickets[0].encode(), self.server.bridge.ticket.encode()):
             return True
+        self.server.bridge.denied.set()
         self.reply(403)
         return False
 
@@ -52,9 +53,17 @@ class Handler(BaseHTTPRequestHandler):
         bridge = self.server.bridge
         if self.path == "/target":
             return self.reply(200, bridge.target)
-        if self.path == "/jobs/" + bridge.target["operationId"]:
+        job = "/jobs/" + bridge.target["operationId"]
+        if self.path in (job, job + "/completion"):
             row = bridge.store.get(bridge.target["operationId"])
             if row:
+                if self.path != job:
+                    bridge.watching.set()
+                    if row["status"] in ("running", "reserved"):
+                        bridge.completed.wait(timeout=18)
+                        if not self.authorized():
+                            return
+                        row = bridge.store.get(bridge.target["operationId"])
                 bridge.lookups.append(row["status"])
                 return self.reply(200, row)
         self.reply(404)
@@ -116,14 +125,20 @@ class Bridge:
         self.ticket = secrets.token_hex(16)
         self.worker = worker
         self.future = None
+        self.watching = Event()
+        self.completed = Event()
+        self.denied = Event()
         self.lookups = []
         self.submissions = []
 
     def execute(self, binding):
         key = binding["operationId"]
         # An interrupted worker leaves an uncertain reservation. Never relaunch it.
-        code = self.worker(binding, lambda: self.store.started(key))
-        return self.store.finish(key, code)
+        try:
+            code = self.worker(binding, lambda: self.store.started(key))
+            return self.store.finish(key, code)
+        finally:
+            self.completed.set()
 
     def __enter__(self):
         self.http = LabServer(("127.0.0.1", 0), Handler)
@@ -135,6 +150,7 @@ class Bridge:
         return self
 
     def __exit__(self, *_):
+        self.completed.set()
         self.http.shutdown()
         self.thread.join()
         self.http.server_close()

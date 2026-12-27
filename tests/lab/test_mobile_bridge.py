@@ -1,13 +1,14 @@
 """Verify the mobile bridge retry contract over loopback HTTP."""
 
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import http.client
 import json
 from pathlib import Path
+import secrets
 import shutil
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from urllib.parse import urlsplit
 
@@ -57,21 +58,55 @@ class MobileBridgeTest(unittest.TestCase):
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()
             payload = response.read()
-            return response.status, json.loads(payload) if response.status == 200 else None
+            return response.status, json.loads(payload)
         finally:
             connection.close()
 
-    def wait_for_failed(self, bridge, path, target):
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            status, state = self.request(bridge, "GET", path, ticket=bridge.ticket)
-            self.assertEqual(status, 200)
-            if state["status"] == "failed":
-                self.assertEqual(state, {**target, "status": "failed", "exitCode": 23})
-                return state
-            self.assertEqual(state, {**target, "status": "running", "exitCode": None})
-            time.sleep(0.025)
-        self.fail("failed exit status was not recorded")
+    def wait_for_failed(self, bridge, path, target, worker):
+        submissions = list(bridge.submissions)
+        expected = {**target, "status": "failed", "exitCode": 23}
+        with ThreadPoolExecutor(max_workers=1) as reader:
+            response = reader.submit(self.request, bridge, "GET", path, ticket=bridge.ticket)
+            try:
+                self.assertTrue(bridge.watching.wait(timeout=2), "completion read was not accepted")
+                with self.assertRaises(TimeoutError):
+                    response.result(timeout=0.1)
+                self.assertEqual(worker.calls(), [target])
+            finally:
+                worker.release.set()
+            self.assertEqual(response.result(timeout=4), (200, expected))
+        self.assertEqual(bridge.submissions, submissions)
+        return expected
+
+    def test_revoke_while_waiting_does_not_disclose_the_result(self):
+        base = Path(tempfile.mkdtemp(prefix="al-mobile-denied-"))
+        worker = HeldWorker()
+        worker.begin.set()
+        try:
+            with Bridge(base, worker) as bridge, ThreadPoolExecutor(max_workers=1) as reader:
+                try:
+                    old = bridge.ticket
+                    target = bridge.target
+                    path = "/jobs/" + target["operationId"]
+                    with self.assertRaises(http.client.RemoteDisconnected):
+                        self.request(bridge, "POST", "/jobs", ticket=old, body=target)
+                    self.assertTrue(worker.started.wait(timeout=3))
+                    waiting = reader.submit(self.request, bridge, "GET", path + "/completion", ticket=old)
+                    self.assertTrue(bridge.watching.wait(timeout=2))
+                    bridge.ticket = secrets.token_hex(16)
+                finally:
+                    worker.release.set()
+                self.assertEqual(waiting.result(timeout=4), (403, None))
+                self.assertTrue(bridge.denied.is_set())
+                self.assertEqual(bridge.lookups, [])
+                status, result = self.request(bridge, "GET", path, ticket=bridge.ticket)
+                self.assertEqual(status, 200)
+                self.assertEqual(result, dict(target, status="failed", exitCode=23))
+                self.assertEqual(worker.calls(), [target])
+        except BaseException:
+            print(f"Private diagnostic folder retained at {base}", file=sys.stderr)
+            raise
+        shutil.rmtree(base)
 
     def test_lost_ack_and_retry_use_one_attempt_across_restart(self):
         base = Path(tempfile.mkdtemp(prefix="al-mobile-bridge-test-"))
@@ -89,11 +124,15 @@ class MobileBridgeTest(unittest.TestCase):
                     self.assertRegex(target["sha"], r"^[0-9a-f]{40}$")
                     self.assertEqual((target["project"], target["machine"]), ("demo", "ubuntu-lab"))
                     path = "/jobs/" + target["operationId"]
+                    completion = path + "/completion"
                     sha = "0" * 40 if target["sha"] != "0" * 40 else "f" * 40
                     for method, route, ticket, body, expected in (
                         ("GET", "/target", None, None, 403),
                         ("POST", "/jobs", "?", target, 403),
                         ("GET", path, old_ticket, None, 404),
+                        ("GET", completion, None, None, 403),
+                        ("GET", completion, "?", None, 403),
+                        ("GET", completion, old_ticket, None, 404),
                         ("POST", "/jobs", old_ticket, b'{"operationId":', 400),
                         ("POST", "/jobs", old_ticket, {"operationId": target["operationId"]}, 400),
                         ("POST", "/jobs", old_ticket, {**target, "command": "ignored"}, 400),
@@ -103,6 +142,7 @@ class MobileBridgeTest(unittest.TestCase):
                         status, _ = self.request(bridge, method, route, ticket=ticket, body=body)
                         self.assertEqual(status, expected, f"{method} {route}")
                     self.assertEqual(worker.calls(), [])
+                    self.assertFalse(bridge.watching.is_set())
                     self.assertEqual(self.request(bridge, "GET", path, ticket=old_ticket)[0], 404)
 
                     with self.assertRaises(http.client.RemoteDisconnected):
@@ -124,8 +164,10 @@ class MobileBridgeTest(unittest.TestCase):
                         bridge, "POST", "/jobs", ticket=old_ticket, body=target
                     ), (200, running))
                     self.assertEqual(worker.calls(), [target])
-                    worker.release.set()
-                    result = self.wait_for_failed(bridge, path, target)
+                    result = self.wait_for_failed(bridge, completion, target, worker)
+                    self.assertEqual(self.request(
+                        bridge, "GET", completion, ticket=old_ticket
+                    ), (200, result))
                 finally:
                     worker.begin.set()
                     worker.release.set()
@@ -136,8 +178,12 @@ class MobileBridgeTest(unittest.TestCase):
             with Bridge(base, restarted_worker) as bridge:
                 self.assertNotEqual(bridge.ticket, old_ticket)
                 self.assertEqual(self.request(bridge, "GET", path, ticket=old_ticket)[0], 403)
+                self.assertEqual(self.request(bridge, "GET", completion, ticket=old_ticket)[0], 403)
                 self.assertEqual(self.request(bridge, "GET", "/target", ticket=bridge.ticket), (200, target))
                 self.assertEqual(self.request(bridge, "GET", path, ticket=bridge.ticket), (200, result))
+                self.assertEqual(self.request(
+                    bridge, "GET", completion, ticket=bridge.ticket
+                ), (200, result))
                 self.assertEqual(self.request(
                     bridge, "POST", "/jobs", ticket=bridge.ticket, body=target
                 ), (200, result))

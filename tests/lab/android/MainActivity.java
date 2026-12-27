@@ -16,6 +16,7 @@ import android.graphics.Typeface;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -45,6 +46,7 @@ public final class MainActivity extends Activity {
     private LabApi.Binding binding;
     private LinearLayout content;
     private boolean details;
+    private boolean watching;
     private int request;
 
     @Override
@@ -52,6 +54,10 @@ public final class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         createContent();
         state = getSharedPreferences("lab", MODE_PRIVATE);
+        if (state.getBoolean("denied", false)) {
+            screen("AL Lab", "Access denied", null, null);
+            return;
+        }
         String ticket = state.getString(TICKET, null);
         if (ticket == null) {
             ticket = getIntent().getStringExtra(TICKET);
@@ -85,14 +91,20 @@ public final class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (binding != null && state.contains(SAVED_BINDING)) {
-            details = isNoticeTap(intent);
-            refresh();
+            boolean tapped = isNoticeTap(intent);
+            if (tapped || !watching) {
+                details = tapped;
+                refresh();
+            }
         }
     }
 
     @Override
     protected void onDestroy() {
         worker.shutdownNow();
+        if (api != null) {
+            api.close();
+        }
         super.onDestroy();
     }
 
@@ -126,16 +138,44 @@ public final class MainActivity extends Activity {
         run(() -> {
             api.submit(selected);
             return this::refresh;
-        }, () -> screen("Test run", "No reply received", "Check status", this::refresh));
+        }, this::showNoReply);
+    }
+
+    private void showNoReply() {
+        screen("Test run", "No reply received", null, null);
+        LinearLayout row = new LinearLayout(this);
+        LinearLayout.LayoutParams rowLayout = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rowLayout.topMargin = dp(18);
+        content.addView(row, rowLayout);
+        row.addView(button("Check status", this::refresh), new LinearLayout.LayoutParams(0, dp(54), 1));
+        LinearLayout.LayoutParams watchLayout = new LinearLayout.LayoutParams(0, dp(54), 1);
+        watchLayout.setMarginStart(dp(8));
+        row.addView(button("Notify when done", this::watch), watchLayout);
     }
 
     private void refresh() {
+        readStatus(false);
+    }
+
+    private void watch() {
+        readStatus(true);
+    }
+
+    private void readStatus(boolean waitForCompletion) {
+        watching = waitForCompletion;
         String title = details ? "Job details" : "Test run";
-        screen(title, "Checking the saved attempt…", null, null);
+        if (details) {
+            content.removeAllViews();
+            text("Verifying access…", 18, INK, true, 0);
+        } else {
+            screen(title, waitForCompletion ? "Watching" : "Checking the saved attempt…", null, null);
+        }
         LabApi.Binding selected = binding;
         run(() -> {
-            LabApi.Job job = api.status(selected);
+            LabApi.Job job = waitForCompletion ? api.completion(selected) : api.status(selected);
             return () -> {
+                watching = false;
                 String label = switch (job.status()) {
                     case "reserved" -> "Reserved";
                     case "running" -> "Running";
@@ -143,15 +183,25 @@ public final class MainActivity extends Activity {
                     case "passed" -> "Passed";
                     default -> throw new IllegalStateException();
                 };
-                if (job.status().equals("failed")) {
-                    notifyFailure(selected);
-                }
-                screen(title, label, "Check status", this::refresh);
-                if (details && job.exitCode() != null) {
+                boolean failed = job.status().equals("failed");
+                String notice = failed ? notifyFailure(selected) : null;
+                screen(title, label, null, null);
+                if ((details || failed) && job.exitCode() != null) {
                     text("Exit code " + job.exitCode(), 17, INK, true, 14);
                 }
+                if (notice != null) {
+                    text(notice, 15, MUTED, false, 8);
+                }
+                action("Check status", this::refresh);
             };
-        }, () -> screen(title, "The saved attempt could not be verified.", "Check status", this::refresh));
+        }, () -> {
+            watching = false;
+            if (waitForCompletion) {
+                showNoReply();
+            } else {
+                screen(title, "The saved attempt could not be verified.", "Check status", this::refresh);
+            }
+        });
     }
 
     private boolean isNoticeTap(Intent intent) {
@@ -161,21 +211,36 @@ public final class MainActivity extends Activity {
                 && token != null && token.equals(intent.getStringExtra(NOTICE_TOKEN));
     }
 
-    private void notifyFailure(LabApi.Binding failed) {
-        if (state.contains(NOTICE_TOKEN)
-                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+    private String notifyFailure(LabApi.Binding failed) {
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
-            return;
+            return "Notifications off";
         }
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (!manager.areNotificationsEnabled()) {
-            return;
+            return "Notifications off";
         }
-        manager.createNotificationChannel(new NotificationChannel(
-                CHANNEL, "Job alerts", NotificationManager.IMPORTANCE_DEFAULT));
-        String token = UUID.randomUUID().toString();
-        if (!state.edit().putString(NOTICE_TOKEN, token).commit()) {
-            return;
+        NotificationChannel channel = manager.getNotificationChannel(CHANNEL);
+        if (channel == null) {
+            channel = new NotificationChannel(CHANNEL, "Job alerts", NotificationManager.IMPORTANCE_DEFAULT);
+            manager.createNotificationChannel(channel);
+        }
+        if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+            return "Notifications off";
+        }
+        if (state.getBoolean("posted", false)) {
+            return null;
+        }
+        String token = state.getString(NOTICE_TOKEN, null);
+        if (token == null) {
+            token = UUID.randomUUID().toString();
+            if (!state.edit().putString(NOTICE_TOKEN, token).commit()) {
+                return "Could not save the alert";
+            }
+        } else if (manager.getActiveNotifications().length != 0) {
+            // The previous process posted but did not record its return.
+            state.edit().putBoolean("posted", true).apply();
+            return null;
         }
         Intent tap = new Intent(this, MainActivity.class)
                 .setAction(OPEN_JOB)
@@ -191,6 +256,16 @@ public final class MainActivity extends Activity {
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
                 .build());
+        return state.edit().putBoolean("posted", true).commit() ? null : "Alert state unavailable";
+    }
+
+    private void denyAccess() {
+        binding = null;
+        details = false;
+        watching = false;
+        state.edit().clear().putBoolean("denied", true).commit();
+        getSystemService(NotificationManager.class).cancelAll();
+        screen("AL Lab", "Access denied", null, null);
     }
 
     private void createContent() {
@@ -208,6 +283,9 @@ public final class MainActivity extends Activity {
         content.setPadding(dp(24), dp(28), dp(24), dp(20));
         scroll.addView(content);
         setContentView(scroll);
+        int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+        getWindow().getInsetsController().setSystemBarsAppearance(lightBars, lightBars);
     }
 
     private void screen(String title, String status, String action, Runnable command) {
@@ -215,28 +293,40 @@ public final class MainActivity extends Activity {
         text(title, 30, INK, true, 0).setAccessibilityHeading(true);
         text(status, 18, ACCENT, true, 8).setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         if (binding != null) {
-            field("Project", binding.project());
-            field("Machine", binding.machine());
-            field("Operation ID", binding.operationId());
-            field("Git SHA", binding.sha());
+            field("Project", binding.project(), false);
+            field("Machine", binding.machine(), false);
+            field("Operation ID", binding.operationId(), true);
+            field("Git SHA", binding.sha(), true);
         }
         if (action != null) {
-            Button button = new Button(this);
-            button.setText(action);
-            button.setAllCaps(false);
-            button.setTextColor(Color.WHITE);
-            button.setBackgroundTintList(ColorStateList.valueOf(ACCENT));
-            button.setOnClickListener(v -> command.run());
-            LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
-            layout.topMargin = dp(18);
-            content.addView(button, layout);
+            action(action, command);
         }
     }
 
-    private void field(String label, String value) {
+    private void action(String label, Runnable command) {
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
+        layout.topMargin = dp(18);
+        content.addView(button(label, command), layout);
+    }
+
+    private Button button(String label, Runnable command) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextColor(Color.WHITE);
+        button.setBackgroundTintList(ColorStateList.valueOf(ACCENT));
+        button.setOnClickListener(v -> command.run());
+        return button;
+    }
+
+    private void field(String label, String value, boolean identifier) {
         text(label, 13, MUTED, true, 13);
-        text(value, 16, INK, false, 2).setTextIsSelectable(true);
+        TextView valueView = text(value, identifier ? 14 : 16, INK, false, 2);
+        if (identifier) {
+            valueView.setTypeface(Typeface.MONOSPACE);
+        }
+        valueView.setTextIsSelectable(true);
     }
 
     private TextView text(String value, int sizeSp, int color, boolean bold, int topDp) {
@@ -264,6 +354,8 @@ public final class MainActivity extends Activity {
             Runnable result;
             try {
                 result = job.execute();
+            } catch (LabApi.AccessDenied denied) {
+                result = this::denyAccess;
             } catch (java.io.IOException | JSONException ex) {
                 result = onError;
             }

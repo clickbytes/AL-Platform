@@ -13,10 +13,14 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 final class LabApi {
+    static final class AccessDenied extends IOException {}
     private static final String BASE_URL = "http://127.0.0.1:38765";
     private static final int TIMEOUT_MS = 5000;
+    private static final int COMPLETION_TIMEOUT_MS = 26000;
     private static final int RESPONSE_LIMIT = 8192;
     private final String ticket;
+    private HttpURLConnection activeConnection;
+    private boolean closed;
 
     record Binding(String operationId, String project, String machine, String sha) {
         static Binding fromJson(JSONObject json) throws JSONException {
@@ -50,15 +54,23 @@ final class LabApi {
     }
 
     Binding target() throws IOException, JSONException {
-        return Binding.fromJson(request("/target", null));
+        return Binding.fromJson(request("/target", null, TIMEOUT_MS));
     }
 
     void submit(Binding binding) throws IOException, JSONException {
-        request("/jobs", binding.toJson());
+        request("/jobs", binding.toJson(), TIMEOUT_MS);
     }
 
     Job status(Binding binding) throws IOException, JSONException {
-        JSONObject json = request("/jobs/" + binding.operationId, null);
+        return readStatus(binding, "", TIMEOUT_MS);
+    }
+
+    Job completion(Binding binding) throws IOException, JSONException {
+        return readStatus(binding, "/completion", COMPLETION_TIMEOUT_MS);
+    }
+
+    private Job readStatus(Binding binding, String suffix, int timeoutMs) throws IOException, JSONException {
+        JSONObject json = request("/jobs/" + binding.operationId + suffix, null, timeoutMs);
         if (!binding.equals(Binding.fromJson(json))) {
             throw new JSONException("Status binding mismatch");
         }
@@ -76,13 +88,30 @@ final class LabApi {
         return new Job(status, rawExitCode == JSONObject.NULL ? null : (Integer) rawExitCode);
     }
 
-    private JSONObject request(String path, JSONObject submission) throws IOException, JSONException {
+    void close() {
+        HttpURLConnection connection;
+        synchronized (this) {
+            closed = true;
+            connection = activeConnection;
+        }
+        if (connection != null) {
+            connection.disconnect();
+        }
+    }
+
+    private JSONObject request(String path, JSONObject submission, int timeoutMs) throws IOException, JSONException {
         HttpURLConnection connection = (HttpURLConnection) new URL(BASE_URL + path)
                 .openConnection(Proxy.NO_PROXY);
+        synchronized (this) {
+            if (closed) {
+                throw new IOException("Lab client is closed");
+            }
+            activeConnection = connection;
+        }
         try {
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(TIMEOUT_MS);
-            connection.setReadTimeout(TIMEOUT_MS);
+            connection.setReadTimeout(timeoutMs);
             connection.setRequestProperty("X-Lab-Ticket", ticket);
             connection.setRequestProperty("Accept", "application/json");
             if (submission != null) {
@@ -97,6 +126,9 @@ final class LabApi {
             }
 
             int status = connection.getResponseCode();
+            if (status == HttpURLConnection.HTTP_FORBIDDEN) {
+                throw new AccessDenied();
+            }
             if (status < 200 || status >= 300) {
                 throw new IOException("Lab request unsuccessful");
             }
@@ -117,6 +149,9 @@ final class LabApi {
             }
         } finally {
             connection.disconnect();
+            synchronized (this) {
+                activeConnection = null;
+            }
         }
     }
 }

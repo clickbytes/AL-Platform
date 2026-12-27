@@ -65,6 +65,8 @@ An explicit **Run again** creates a fresh operation and attempt after checking t
 
 Keep a durable event record at its source. Use source, run, attempt and event ID to deduplicate delivery. Push carries an opaque reference. On tap, refresh the event and permissions. If a laptop already answered the question, show the resolution. After a network gap, retrieve missed entries before relying on the badge count. See [device recovery](ARCHITECTURE.md#device-handoff-and-recovery).
 
+If access changes while a phone is waiting for a result, check it again before returning the result. A previously delivered alert cannot grant access. If the owner disables notifications, the result must remain available when they reopen the project. The [Android lab cases](TEST-LAB.md#recover-a-job-from-android) exercise these rules with a temporary local ticket.
+
 ## Create a remote and add a submodule
 
 > Add a notifications component to this project and have Linux verify the checkout.

@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -97,11 +98,82 @@ class Emulator:
         keys = self.shell("cmd", "notification", "list").splitlines()
         return sum("|" + PACKAGE + "|" in key for key in keys)
 
+    def enqueue_events(self):
+        events = self.shell("logcat", "-d", "-b", "events", "-v", "epoch",
+                            "-s", "notification_enqueue:I")
+        return [line for line in events.splitlines() if "," + PACKAGE + "," in line]
+
+    def await_alert(self):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            count = self.notification_count()
+            require(count <= 1, "duplicate alerts")
+            if count:
+                return
+            time.sleep(0.25)
+        raise RuntimeError("no active notification")
+
+    def verify_home(self):
+        home = self.shell("cmd", "package", "resolve-activity", "--brief", "-a",
+                          "android.intent.action.MAIN", "-c", "android.intent.category.HOME")
+        launcher = home.splitlines()[-1].split("/")[0]
+        require(launcher and launcher != PACKAGE, "unknown home activity")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            activities = self.shell("dumpsys", "activity", "activities")
+            if any("topResumedActivity=" in line and launcher + "/" in line
+                   for line in activities.splitlines()):
+                return
+            time.sleep(0.25)
+        raise RuntimeError("launcher not in foreground")
+
+
+def send_to_background(guest, bridge, nodes):
+    guest.tap(nodes["Notify when done"])
+    require(bridge.watching.wait(5), "no completion request")
+    guest.shell("input", "keyevent", "KEYCODE_HOME")
+    guest.verify_home()
+    require(not bridge.lookups, "watch completed before child release")
+
+
+def disconnect(guest):
+    guest.adb("reverse", "--remove", SOCKET)
+    previous = guest.last_cancel()
+    guest.shell("am", "force-stop", PACKAGE)
+    require(SOCKET not in guest.adb("reverse", "--list"), "client transport still mapped")
+    return previous
+
+
+def open_alert(guest, expected, captures, revoked):
+    guest.shell("cmd", "statusbar", "expand-notifications")
+    try:
+        shade = guest.screen(NOTICE, packages=("android", "com.android.systemui", PACKAGE))
+        require(not any(s in text for text in shade for s in expected), "private fields in shade")
+        if captures:
+            guest.capture(captures / "shade.png")
+        guest.tap(shade[NOTICE])
+        if revoked:
+            page = guest.screen("Access denied")
+            require(not set(expected + ["Failed", "Exit code 23", "Run tests", "Check status"]) &
+                    page.keys(), "stale job visible after denied lookup")
+            if captures:
+                guest.capture(captures / "denied.png")
+            return page
+        details = guest.screen("Job details", "Failed", "Exit code 23", *expected)
+        if captures:
+            guest.capture(captures / "details.png")
+        require(guest.notification_count() == 0, "unexpected alert after tap")
+        return details
+    finally:
+        guest.shell("cmd", "statusbar", "collapse")
+
 
 def exercise(guest, bridge, worker, report, captures):
     key = bridge.target["operationId"]
     expected = list(bridge.target.values())
     host = "tcp:" + str(bridge.http.server_port)
+    scenario = report["scenario"]
+    baseline = guest.enqueue_events()
     try:
         guest.adb("reverse", "--no-rebind", SOCKET, host)
         guest.launch("--es", "ticket", bridge.ticket)
@@ -110,42 +182,67 @@ def exercise(guest, bridge, worker, report, captures):
             guest.capture(captures / "before.png")
         guest.tap(nodes["Run tests"])
         try:
-            guest.screen("No reply received", "Check status", timeout=10)
+            nodes = guest.screen("No reply received", "Check status", "Notify when done", timeout=10)
             require(worker.started.wait(15), "no verified guest process start")
             require(bridge.store.get(key)["status"] == "running", "expected a live job")
-            guest.adb("reverse", "--remove", SOCKET)
-            previous = guest.last_cancel()
-            guest.shell("am", "force-stop", PACKAGE)
-            require(SOCKET not in guest.adb("reverse", "--list"), "client transport still mapped")
+            if scenario in ("background", "revoked"):
+                send_to_background(guest, bridge, nodes)
+                report["homeWhileRunning"] = True
+            else:
+                previous = disconnect(guest)
+                report["disconnectedWhileRunning"] = True
             require(not bridge.lookups, "unexpected early status lookup")
-            report["disconnectedWhileRunning"] = True
         finally:
             worker.release.set()
         result = bridge.future.result(timeout=40)
         require(result == dict(bridge.target, status="failed", exitCode=23), "wrong job result")
-        guest.await_cancel(previous)
-        report["stopCleanupObserved"] = True
-        guest.adb("reverse", "--no-rebind", SOCKET, host)
-        guest.launch()
-        summary = guest.screen("Failed", "Check status", *expected)
-        require("Job details" not in summary and bridge.lookups == ["failed"], "unexpected resume")
+        if scenario in ("background", "revoked"):
+            guest.await_alert()
+            guest.verify_home()
+            report["alertWhileHome"] = True
+        else:
+            guest.await_cancel(previous)
+            report["stopCleanupObserved"] = True
+            guest.adb("reverse", "--no-rebind", SOCKET, host)
+            guest.launch()
+            summary = guest.screen("Failed", "Check status", "Exit code 23", *expected)
+            require("Job details" not in summary, "unexpected resume")
+        require(bridge.lookups == ["failed"], "expected the original failure")
         report.update(result, posts=len(bridge.submissions), childStarts=len(worker.starts),
                       statusLookups=len(bridge.lookups), tappedLocalNotification=False)
-        require(guest.notification_count() == 1, "expected one active alert")
-        guest.shell("cmd", "statusbar", "expand-notifications")
-        shade = guest.screen(NOTICE, packages=("android", "com.android.systemui", PACKAGE))
-        require(not any(s in text for text in shade for s in expected), "private fields in shade")
-        if captures:
-            guest.capture(captures / "shade.png")
-        guest.tap(shade[NOTICE])
-        guest.screen("Job details", "Failed", "Exit code 23", *expected)
-        if captures:
-            guest.capture(captures / "details.png")
-        require(bridge.lookups == ["failed", "failed"], "tap did not refresh the original job")
-        require(guest.notification_count() == 0, "unexpected alert after tap")
+        if scenario == "muted":
+            require("Notifications off" in summary, "missing muted state")
+            require(guest.notification_count() == 0, "unexpected notification without permission")
+            if captures:
+                guest.capture(captures / "muted.png")
+            report["mutedResultRecovered"] = True
+        else:
+            guest.await_alert()
+            revoked = scenario == "revoked"
+            if revoked:
+                require(not bridge.denied.is_set(), "unexpected prior denial")
+                bridge.ticket = secrets.token_hex(16)
+            details = open_alert(guest, expected, captures, revoked)
+            if revoked:
+                require(bridge.denied.is_set() and bridge.store.get(key) == result,
+                        "denied lookup changed the original operation")
+                report["deniedAfterTap"] = True
+            else:
+                require(bridge.lookups == ["failed", "failed"], "tap did not refresh the original job")
+            report["tappedLocalNotification"] = True
+        if scenario in ("background", "muted"):
+            page = summary if scenario == "muted" else details
+            guest.tap(page["Check status"])
+            guest.screen("Failed", "Exit code 23", *expected)
+            require(guest.notification_count() == 0, "refresh repeated an alert")
+            report["noActiveAlertAfterRefresh"] = True
+        posts = [event for event in guest.enqueue_events() if event not in baseline]
+        require(len(posts) == (0 if scenario == "muted" else 1), "unexpected alert enqueue count")
+        report["notificationEnqueues"] = len(posts)
+        reads = {"background": 3, "muted": 2, "reconnect": 2, "revoked": 1}[scenario]
+        require(bridge.lookups == ["failed"] * reads, "unexpected result reads")
         require(worker.starts == [key] and bridge.submissions == [key], "unexpected replay")
-        report.update(result, posts=len(bridge.submissions), childStarts=len(worker.starts),
-                      statusLookups=len(bridge.lookups), tappedLocalNotification=True)
+        report["statusLookups"] = reads
     finally:
         if any(row.split()[-2:] == [SOCKET, host] for row in guest.adb("reverse", "--list").splitlines()):
             guest.adb("reverse", "--remove", SOCKET)
@@ -159,15 +256,19 @@ def main():
     parser.add_argument("--avd", required=True)
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--scenario", choices=("reconnect", "background", "muted", "revoked"),
+                        default="reconnect")
     parser.add_argument("--captures", type=Path, help="Existing private directory on the lab disk")
     args = parser.parse_args()
     guest = Emulator(args)
     directory = Path(tempfile.mkdtemp(prefix="al-mobile-"))
-    report = {"outcome": "incomplete", "channel": "adb-reverse", "apiLevel": 36}
+    report = {"outcome": "incomplete", "channel": "adb-reverse", "apiLevel": 36,
+              "scenario": args.scenario}
     try:
         try:
             require("Success" in guest.adb("install", str(args.apk)), "test APK install failed")
-            guest.shell("pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS")
+            if args.scenario != "muted":
+                guest.shell("pm", "grant", PACKAGE, "android.permission.POST_NOTIFICATIONS")
             worker = WslJob()
             with Bridge(directory, worker) as bridge:
                 exercise(guest, bridge, worker, report, args.captures)
@@ -181,7 +282,7 @@ def main():
     finally:
         args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
     shutil.rmtree(directory)
-    print("Android tap recovered the original Ubuntu failure. One POST, one child, two status reads.")
+    print(f"{args.scenario} verified. One matching POST and one child.")
 
 
 if __name__ == "__main__":
