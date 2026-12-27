@@ -12,6 +12,7 @@ import shutil
 import tempfile
 from threading import Event
 import time
+from xml.etree import ElementTree
 
 from check_android_inbox import _launch as launch_standalone_inbox, _map, _require_identity, _reverse_hosts
 from check_jobs import require
@@ -216,18 +217,98 @@ def await_message(guest, message, seconds):
     return False
 
 
+SHADE_LISTS = {"notification_stack_scroller", "notification_stack_scroll_layout",
+               "notification_stack_scroll", "notification_scroll_view"}
+SHADE_ROWS = {"expandableNotificationRow", "expandable_notification_row"}
+
+
+def visible_nodes(guest):
+    dump = guest.adb("exec-out", "uiautomator", "dump", "/dev/tty")
+    start = dump.find("<hierarchy")
+    end = dump.find("</hierarchy>", start)
+    if start < 0 or end < 0:
+        return []
+    root = ElementTree.fromstring(dump[start:end + len("</hierarchy>")])
+    return list(root.iter("node"))
+
+
+def node_bounds(node):
+    match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+    if match:
+        left, top, right, bottom = map(int, match.groups())
+        if right > left and bottom > top:
+            return left, top, right, bottom
+    return None
+
+
+def row_controls(visible, message):
+    """Return unique visible tap candidates and the SystemUI notification viewport."""
+    panels = [node for node in visible if node.get("package") == "com.android.systemui"
+              and node.get("resource-id", "").split("/")[-1] in SHADE_LISTS and node_bounds(node)]
+    require(len(panels) <= 1, "Ambiguous notification list in shade")
+    if not panels:
+        return None, None, None
+    panel = panels[0]
+    viewport = node_bounds(panel)
+    rows = [node for node in panel.iter("node") if node.get("resource-id", "").split("/")[-1] in SHADE_ROWS]
+    # Some layouts flatten a notification to an android:id/status_bar_latest_event_content subtree.
+    if not rows:
+        rows = [node for node in panel.iter("node")
+                if node.get("resource-id", "").endswith("/status_bar_latest_event_content")]
+    targets, controls = set(), set()
+    for row in rows:
+        children = list(row.iter("node"))
+        labels = {child.get(field, "").casefold() for child in children for field in ("text", "content-desc")}
+        if not ({"ntfy", TITLE.casefold()} & labels):
+            continue
+        for child in children:
+            bounds = node_bounds(child)
+            if not bounds:
+                continue
+            x, y = (bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2
+            if not (viewport[0] <= x < viewport[2] and viewport[1] <= y < viewport[3]):
+                continue
+            if message in (child.get("text"), child.get("content-desc")):
+                targets.add(child)
+            if ("ntfy" in labels and child.get("resource-id", "").endswith("/expand_button")
+                    and "expand" in child.get("content-desc", "").casefold() and child.get("clickable") == "true"):
+                controls.add(child)
+    require(len(targets) <= 1, "Ambiguous lab notification in shade")
+    return next(iter(targets), None), next(iter(controls)) if len(controls) == 1 else None, viewport
+
+
 def tap_notification(guest, message, hidden, captures):
+    guest.shell("input", "keyevent", "KEYCODE_WAKEUP")
+    guest.shell("wm", "dismiss-keyguard")
     guest.shell("cmd", "statusbar", "expand-notifications")
     try:
-        try:
-            display = guest.screen(message, packages=("android", "com.android.systemui", PUSH), timeout=20)
-        except RuntimeError:
-            if captures:
-                guest.capture(captures / "shade-diagnostic.png")
-            raise
-        require(not any(value in text for text in display if text for value in hidden),
-                "Project details in notification shade")
-        guest.tap(display[message])
+        deadline = time.monotonic() + 30
+        swipes = 0
+        expanded = set()
+        while time.monotonic() < deadline:
+            visible = visible_nodes(guest)
+            require(not any(secret in node.get(field, "") for node in visible for field in ("text", "content-desc")
+                            for secret in hidden), "Project details in notification shade")
+            target, control, bounds = row_controls(visible, message)
+            if target is not None:
+                guest.tap(target)
+                return
+            if control is not None and control.get("bounds") not in expanded:
+                expanded.add(control.get("bounds"))
+                guest.tap(control)
+                continue
+            if bounds and bounds[3] - bounds[1] >= 80 and swipes < 6:
+                left, top, right, bottom = bounds
+                x = str((left + right) // 2)
+                margin = (bottom - top) // 5
+                guest.shell("input", "swipe", x, str(bottom - margin), x, str(top + margin), "450")
+                swipes += 1
+            time.sleep(0.35)
+        if captures:
+            guest.capture(captures / "shade-diagnostic.png")
+            resource_ids = sorted({node.get("resource-id") for node in visible if node.get("resource-id")})
+            (captures / "shade-resources.json").write_text(json.dumps(resource_ids), encoding="utf-8")
+        raise RuntimeError(f"Exact lab alert missing from shade after {swipes} notification-list scrolls")
     finally:
         guest.shell("cmd", "statusbar", "collapse")
 
@@ -339,6 +420,12 @@ def exercise(guest, args, bridge, worker, server, admit):
         if not observed:
             require(args.idle_seconds and await_message(guest, MESSAGE, 40), "Notification did not recover")
         latency = round((time.monotonic() - before) * 1000)
+        if args.idle_seconds:
+            # Host polling includes publication and observation overhead; detectionMs is an upper bound.
+            observation = dict(idleSecondsBeforeJob=round(idle_seconds, 2), stateAtJobAdmission=admission_state,
+                               sampledBeforeWake=observation_state, observedBeforeWake=observed,
+                               detectionMs=observed_ms if observed else latency, childExit=result["exitCode"])
+            args.report.with_suffix(".delivery.json").write_text(json.dumps(observation), encoding="utf-8")
         hidden = list(bridge.target.values()) + ["Exit code 23"]
         tap_notification(guest, MESSAGE, hidden, args.captures)
         guest.screen("Job details", "Failed", "Exit code 23", "Project", "Machine", "Git revision",
@@ -408,8 +495,11 @@ def main():
     if args.muted and args.idle_seconds:
         parser.error("Use separate trials to attribute suppression to permission and forced idle")
     args.report = args.report.resolve()
-    if args.report.exists() or not args.report.parent.is_dir():
-        parser.error("Choose a new private report path")
+    outputs = [args.report]
+    if args.idle_seconds:
+        outputs.extend(args.report.with_suffix(suffix) for suffix in (".idle.json", ".delivery.json"))
+    if any(path.exists() for path in outputs) or len(set(outputs)) != len(outputs) or not args.report.parent.is_dir():
+        parser.error("Choose new private report and observation paths")
     if args.captures and not args.captures.is_dir():
         parser.error("Choose an existing private capture directory")
     with args.ntfy_apk.open("rb") as file:
