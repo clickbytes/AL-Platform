@@ -8,6 +8,7 @@ import re
 import secrets
 from threading import Event, Thread
 
+from inbox import Denied, Gap, Inbox
 from operations import Operations
 
 # Deterministic Git fixture produced by check_jobs.make_checkout(root, "first").
@@ -53,6 +54,8 @@ class Handler(BaseHTTPRequestHandler):
         bridge = self.server.bridge
         if self.path == "/target":
             return self.reply(200, bridge.target)
+        if bridge.inbox is not None and (self.path == "/inbox" or self.path.startswith("/inbox?")):
+            return self.read_inbox(bridge)
         job = "/jobs/" + bridge.target["operationId"]
         if self.path in (job, job + "/completion"):
             row = bridge.store.get(bridge.target["operationId"])
@@ -67,6 +70,20 @@ class Handler(BaseHTTPRequestHandler):
                 bridge.lookups.append(row["status"])
                 return self.reply(200, row)
         self.reply(404)
+
+    def read_inbox(self, bridge):
+        query = re.fullmatch(r"/inbox\?after=(0|[1-9][0-9]{0,18})", self.path)
+        if not query:
+            return self.reply(400)
+        try:
+            page = bridge.inbox.page("phone", TARGET["project"], after=int(query[1]), limit=8)
+        except Denied:
+            return self.reply(403)
+        except Gap as error:
+            return self.reply(410, {"error": "cursor_gap", "after": error.after, "floor": error.floor})
+        except ValueError:
+            return self.reply(400)
+        return self.reply(200, page)
 
     def read_binding(self):
         lengths = self.headers.get_all("Content-Length", [])
@@ -111,9 +128,10 @@ class LabServer(ThreadingHTTPServer):
 class Bridge:
     """One controller per private directory. Reservations survive bridge restarts."""
 
-    def __init__(self, directory, worker):
+    def __init__(self, directory, worker, *, enable_inbox=False):
         directory = Path(directory)
         self.store = Operations(directory / "jobs.db")
+        self.inbox = Inbox(directory / "inbox.db") if enable_inbox else None
         identity = directory / "operation"
         if not identity.exists():
             with identity.open("x", encoding="ascii") as output:
