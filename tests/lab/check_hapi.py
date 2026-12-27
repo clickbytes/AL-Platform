@@ -1,0 +1,189 @@
+"""Run HAPI 0.37.5 in a disposable, loopback-only Linux guest with no provider login."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import Request, urlopen
+
+from check_jobs import expect_start, job_command, make_checkout, require
+
+URL = "http://127.0.0.1:33661"
+QUIET = dict(stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def request(route, token, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    with urlopen(Request(URL + route, data, headers), timeout=5) as response:
+        return json.load(response)
+
+
+def wait_for(probe):
+    for _ in range(60):
+        value = probe()
+        if value:
+            return value
+        time.sleep(0.2)
+    raise RuntimeError("local service readiness timed out")
+
+
+class Hub:
+    def __init__(self, base):
+        self.base = base
+        self.runner_pid = None
+        self.secret = secrets.token_urlsafe(32)
+        self.env = dict(HOME=str(base), HAPI_HOME=str(base / "hub"), LANG="C.UTF-8",
+                        PATH=os.environ["PATH"], HAPI_API_URL=URL, HAPI_LISTEN_HOST="127.0.0.1",
+                        HAPI_LISTEN_PORT="33661", CLI_API_TOKEN=self.secret)
+
+    def alive(self):
+        require(self.process.poll() is None, "hub exited before readiness")
+        try:
+            return bool(request("/health", self.secret))
+        except OSError:
+            return False
+
+    def __enter__(self):
+        self.process = subprocess.Popen(
+            ["hapi", "hub"], cwd=self.base, env=self.env, stdout=subprocess.DEVNULL, **QUIET)
+        try:
+            wait_for(self.alive)
+            self.jwt = request("/api/auth", self.secret, {"accessToken": self.secret})["token"]
+            return self
+        except BaseException:
+            self.stop()
+            raise
+
+    def stop(self):
+        self.process.terminate()
+        try:
+            self.process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+    def __exit__(self, *_):
+        self.stop()
+
+    def cli(self, *args):
+        result = subprocess.run(["hapi", *args], env=self.env, cwd=self.base,
+                                stdout=subprocess.PIPE, timeout=20, **QUIET)
+        require(result.returncode == 0, f"HAPI {args[0]} failed")
+        return result.stdout.decode()
+
+    def check_root(self, root):
+        def online():
+            rows = request("/api/machines", self.jwt)["machines"]
+            return rows if rows and (rows[0].get("runnerState") or {}).get("pid") else None
+
+        machines = wait_for(online)
+        require(len(machines) == 1, "expected exactly one test runner")
+        self.runner_pid = machines[0]["runnerState"]["pid"]
+        machine = machines[0]["id"]
+        for path, allowed in ((root, True), (root.parent, False)):
+            response = request(f"/api/machines/{machine}/list-directory", self.jwt,
+                               {"path": str(path)})
+            require(response["success"] is allowed, "unexpected directory grant")
+            if not allowed:
+                require("outside workspace roots" in response["error"], "unexpected denial")
+        print("runner directory checks passed")
+        return machine
+
+    def stop_runner(self, measure_offline):
+        self.cli("runner", "stop")
+        # The hub's online list can still contain a stopped runner.
+        if self.runner_pid is not None:
+            wait_for(lambda: not Path(f"/proc/{self.runner_pid}").exists())
+            start = time.monotonic()
+            listed = len(request("/api/machines", self.jwt)["machines"])
+            print(f"runner process exited, online entries immediately after stop={listed}")
+            if measure_offline:
+                while listed and time.monotonic() - start < 90:
+                    time.sleep(1)
+                    listed = len(request("/api/machines", self.jwt)["machines"])
+                require(not listed, "stopped runner listed for at least 90s")
+                print(f"first offline sample at {time.monotonic() - start:.1f}s")
+
+    def synthetic_session(self, path, machine):
+        # A session record, without starting an agent or submitting a prompt.
+        body = {"tag": "fixture", "metadata": {"host": "lab", "machineId": machine,
+                                              "path": str(path), "flavor": "codex"}}
+        return request("/cli/sessions", self.secret, body)["session"]["id"]
+
+    def check_meter(self, session, expected):
+        row = self.cli("job", "list", session)
+        require("late-test" in row and f"· {expected} ·" in row, f"meter missing {expected}")
+
+    def check_late_failure(self, session, path, sha):
+        args = ["hapi", "job", "run", session, "late-test", "--label", "fixture",
+                "--progress", "unknown", "--", *job_command("late-test", sha, 23, 1500),
+                "--wait-for-release"]
+        with subprocess.Popen(args, cwd=path, env=self.env, stdout=subprocess.PIPE,
+                              text=True, **QUIET) as child:
+            try:
+                expect_start(child, "late-test", sha)
+                self.check_meter(session, "running")
+                require(child.poll() is None, "child finished before synthetic readiness")
+                print("synthetic-ready meter=running", flush=True)
+                (path / ".al-lab-release").touch(exist_ok=False)
+                rest, _ = child.communicate(timeout=15)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+        # HAPI appends a human-readable summary after the fixture's JSON record.
+        records = [json.loads(line) for line in rest.splitlines() if line.startswith("{")]
+        require(child.returncode == 23 and records == [{
+            "phase": "finished", "runId": "late-test", "sha": sha, "exitCode": 23
+        }], "job result mismatch")
+        self.check_meter(session, "failed")
+        print("exit=23 meter=failed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--measure-offline", action="store_true",
+                        help="Poll for removal of the stopped runner for up to 90 seconds")
+    args = parser.parse_args()
+    require(sys.platform == "linux" and os.geteuid() != 0, "use a dedicated Linux test user")
+    require([name for _, name in socket.if_nameindex()] == ["lo"],
+            "run inside a network namespace with only loopback")
+    base = Path(tempfile.mkdtemp(prefix="al-hapi-"))
+    try:
+        hub = Hub(base)
+        require(hub.cli("--version").strip().endswith(" 0.37.5"), "requires HAPI 0.37.5")
+        root = base / "projects"
+        path, sha = make_checkout(root, "first")
+        with hub:
+            try:
+                hub.cli("runner", "start", "--workspace-root", str(root))
+                machine = hub.check_root(root)
+                session = hub.synthetic_session(path, machine)
+                hub.check_late_failure(session, path, sha)
+            finally:
+                failure = sys.exception()
+                try:
+                    hub.stop_runner(args.measure_offline)
+                except Exception:
+                    if failure is None:
+                        raise
+                    failure.add_note("Runner shutdown could not be verified")
+        with hub:
+            hub.check_meter(session, "failed")
+            print("after hub restart meter=failed")
+    except BaseException:
+        print(f"Private diagnostic folder retained at {base}", file=sys.stderr)
+        raise
+    shutil.rmtree(base)
+
+
+if __name__ == "__main__":
+    main()

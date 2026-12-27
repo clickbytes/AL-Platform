@@ -31,6 +31,38 @@ The Windows and Ubuntu guests are separate VMs. Run a hardware-accelerated AVD d
 
 Use the same synthetic repositories, revisions, prompts and job outcomes for each candidate. Run only one candidate controller at a time. Restore the baseline between candidates. Exercise a provider's existing mobile flow as a point of comparison and measure the number of manual steps needed.
 
+## Run the headless job checks
+
+The [portable check](../tests/lab/check_jobs.py) requires Python 3.12 or newer and Git. Run it from the platform root. Set the process temporary directory to an existing, writable location on the lab storage volume (`TEMP` and `TMP` on Windows, `TMPDIR` on Linux). Use a location outside other Git repositories. The checks use synthetic data and do not need a GitHub login.
+
+```sh
+python -B tests/lab/check_jobs.py
+```
+
+Two temporary Git repositories have the same directory name and distinct commits. The driver starts a [delayed job](../tests/lab/late_job.py) in each and observes that the child is alive when the driver emits a synthetic readiness signal. It compares each exit code with the JSON report and tries an incorrect revision. The check itself returns zero when it observes both the expected success and the deliberate failure. The SHA check covers HEAD only. It cannot verify repository identity, permissions or a clean working tree.
+
+### Optional HAPI integration check
+
+Use a dedicated Linux guest with Python 3.12+, Git, a verified [HAPI 0.37.5 binary](https://github.com/tiann/hapi/releases/tag/v0.37.5) on PATH and a non-root test account. The [integration check](../tests/lab/check_hapi.py) relies on that version's local routes and CLI text. Review those contracts before changing versions. Use a disposable guest with no provider credentials, external drive mounts or other agent processes. A WSL2 distribution can exercise this local flow. It shares a kernel with other WSL2 distributions and cannot establish behavior across physical hosts.
+
+Copy the three files under `tests/lab` into the guest, preserving their relative paths. For a guest with a dedicated user named `lab`, run the following from the copied project root as a guest administrator. The guest must support Linux network namespaces, `ip` and `runuser`. Keep temporary files on the guest test disk.
+
+```sh
+unshare --net -- sh -ec '
+  ip link set lo up
+  exec runuser -u lab -- env -i HOME=/home/lab PATH=/usr/local/bin:/usr/bin:/bin \
+    LANG=C.UTF-8 TMPDIR=/tmp python3 -B tests/lab/check_hapi.py
+'
+```
+
+The check refuses to run as root or with an interface other than loopback. It creates a fresh hub profile, a temporary token, one runner and a synthetic session record. It probes directory access both inside and outside the configured root. Check the response body even for HTTP 200. This is a directory browsing test. A permitted directory does not isolate a child process.
+
+The real HAPI job supervisor starts the fixture. The fixture waits for the driver to confirm the running meter, then finishes with exit code 23. The driver checks the failed meter, stops the runner, verifies the process has exited and checks the failed meter again after restarting the hub. An online listing can lag process exit. Recheck the target before dispatch. No model, phone, relay or push service participates.
+
+Append `--measure-offline` to the Python command to poll the online list once per second after the runner PID disappears. The test stops waiting after 90 seconds. Record the first offline sample as a measurement for that environment. Do not rely on a fixed timeout when choosing a machine.
+
+The scripts remove successful run directories. Treat a retained HAPI profile as sensitive. Inspect it only inside the isolated guest, verify the runner and hub have stopped and reset the guest before reusing it for another controller. Never publish raw settings or logs.
+
 ## Windows desktop and live sessions
 
 Follow the pinned component's `components/terminal/tests/README.md` and `components/terminal/docs/guides/build.md` for current build and test commands. Use the same package for Desktop and SessionHost. Run protocol probes separately from native window checks.
