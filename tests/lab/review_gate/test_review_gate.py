@@ -140,6 +140,7 @@ class ReviewGateTest(unittest.TestCase):
         with trial() as fixture:
             fixture.coordinator(max_starts=0)
             reopened = fixture.coordinator()
+            self.assertEqual(reopened.review(), "budget-exhausted")
             with self.assertRaisesRegex(ValueError, "start budget exhausted"):
                 reopened.test(0)
             self.assertEqual(reopened.plan(), {"maxStarts": 0, "maxConcurrent": 1, "remainingStarts": 0})

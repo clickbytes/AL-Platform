@@ -131,6 +131,8 @@ class Coordinator:
             if row["review_claim"]:
                 return "already-reserved" if row["review_exit"] is None else "already-finished"
             if row["test_exit"] is None:
+                if row["max_starts"] == 0:
+                    return "budget-exhausted"
                 return "waiting-for-tests"
             if row["test_exit"] != 0:
                 return "tests-failed"
