@@ -1,0 +1,140 @@
+name: Hosted target lab
+run-name: Hosted target ${{ inputs.target }} / ${{ inputs.operation }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Runner for the fixed lab job
+        required: true
+        type: choice
+        options:
+          - ubuntu-24.04
+          - windows-2025
+      operation:
+        description: Approved operation ID (32 lowercase hex digits)
+        required: true
+        type: string
+      revision:
+        description: Approved main commit SHA (40 lowercase hex digits)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-target:
+    if: >-
+      github.repository == 'clickbytes/AL-Platform' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.private == false &&
+      (inputs.target == 'ubuntu-24.04' || inputs.target == 'windows-2025')
+    runs-on: ${{ inputs.target == 'ubuntu-24.04' && 'ubuntu-24.04' || 'windows-2025' }}
+    timeout-minutes: 5
+    env:
+      AL_LAB_TARGET: ${{ inputs.target }}
+      AL_LAB_OPERATION: ${{ inputs.operation }}
+      AL_LAB_REVISION: ${{ inputs.revision }}
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Fetch and verify the approved main commit
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+          import platform
+          import re
+          import subprocess
+          import sys
+          import tempfile
+
+          def matching(name, pattern):
+              value = os.environ.get(name, "")
+              return value if re.fullmatch(pattern, value) else None
+
+          target_os = {"ubuntu-24.04": "Linux", "windows-2025": "Windows"}
+          target = os.environ.get("AL_LAB_TARGET")
+          record = {
+              "workflow": "Hosted target lab",
+              "runId": matching("GITHUB_RUN_ID", r"[1-9][0-9]{0,19}"),
+              "runAttempt": matching("GITHUB_RUN_ATTEMPT", r"[1-9][0-9]{0,9}"),
+              "operation": matching("AL_LAB_OPERATION", r"[0-9a-f]{32}"),
+              "sha": matching("AL_LAB_REVISION", r"[0-9a-f]{40}"),
+              "target": target if target in target_os else None,
+          }
+
+          def reject(reason):
+              print(json.dumps(dict(record, result="rejected", reason=reason, starts=0),
+                               separators=(",", ":")))
+              sys.exit(1)
+
+          if None in record.values():
+              reject("invalid_dispatch")
+          try:
+              payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+              public_repository = payload["repository"]["private"] is False
+          except (OSError, KeyError, TypeError, ValueError):
+              public_repository = False
+          if not public_repository:
+              reject("repository_not_public")
+          if record["sha"] != os.environ.get("GITHUB_SHA"):
+              reject("stale_revision")
+          os_name = target_os[target]
+          if os.environ.get("RUNNER_OS") != os_name or platform.system() != os_name:
+              reject("wrong_runner_os")
+
+          origin = "https://github.com/clickbytes/AL-Platform.git"
+          environment = {
+              key: value for key, value in os.environ.items()
+              if not key.upper().startswith(("GIT_", "ACTIONS_"))
+              and key.upper() not in ("GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK")
+          }
+          environment.update(
+              GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
+          )
+          git = [
+              "git", "-c", "credential.helper=", "-c", "http.extraHeader=",
+              "-c", "http.followRedirects=false",
+          ]
+
+          with tempfile.TemporaryDirectory(prefix="al-hosted-target-", dir=os.environ["RUNNER_TEMP"]) as folder:
+              checkout = Path(folder)
+
+              def invoke_git(*args):
+                  result = subprocess.run(
+                      [*git, *args], cwd=checkout, env=environment,
+                      capture_output=True, check=True, timeout=45,
+                  )
+                  return result.stdout.strip()
+
+              try:
+                  invoke_git("init", "--quiet", "--template=")
+                  invoke_git("remote", "add", "origin", origin)
+                  invoke_git("fetch", "--quiet", "--depth=1", "--no-tags",
+                             "--no-recurse-submodules", "origin", "refs/heads/main")
+                  if invoke_git("rev-parse", "--verify", "FETCH_HEAD^{commit}") != record["sha"].encode("ascii"):
+                      reject("stale_main")
+                  invoke_git("checkout", "--quiet", "--detach",
+                             "--no-recurse-submodules", record["sha"])
+              except (OSError, subprocess.SubprocessError):
+                  reject("checkout_unavailable")
+
+              environment["AL_LAB_CHECKOUT"] = str(checkout)
+              try:
+                  result = subprocess.run(
+                      [sys.executable, "-B", "tests/lab/hosted_target.py"],
+                      cwd=checkout, env=environment, capture_output=True, timeout=50,
+                  )
+                  observed = json.loads(result.stdout)
+                  if not isinstance(observed, dict) or any(
+                          observed.get(key) != value for key, value in record.items()):
+                      raise ValueError("Mismatched lab result")
+              except (OSError, ValueError, subprocess.SubprocessError):
+                  print(json.dumps(dict(record, result="failed", reason="probe_unavailable", starts=None),
+                                   separators=(",", ":")))
+                  sys.exit(1)
+              print(json.dumps(observed, separators=(",", ":")))
+              sys.exit(result.returncode)
