@@ -73,11 +73,12 @@ class Outbox:
             })
             return self._sent(row, json.loads(payload))
         # A previous process may have sent the request. Reading is safe even if it is still running.
-        cache = server.request("/" + server.topic + "/json?poll=1")
-        records = [json.loads(line) for line in cache.splitlines() if line.strip()]
-        matches = [item for item in records if item.get("sequence_id") == row["sequence"]]
-        if len(matches) > 1:
-            raise ValueError("More than one remote event used the reserved sequence")
-        if matches:
-            return self._sent(row, matches[0])
+        receipt = None
+        for item in server.cached_messages():
+            if item.get("sequence_id") == row["sequence"]:
+                if receipt is not None:
+                    raise ValueError("More than one remote event used the reserved sequence")
+                receipt = item
+        if receipt is not None:
+            return self._sent(row, receipt)
         return {"status": "unknown", "remoteId": None, "sequence": row["sequence"]}

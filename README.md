@@ -2,9 +2,13 @@
 
 An integration workspace for [AL’s Terminal](https://github.com/clickbytes/AL) and the tools around it. The aim is to let you follow a GitHub issue from its design notes to a running agent, inspect its tests and resume work from another device.
 
-**Available today** — a pinned checkout of the Windows terminal and a headless integration lab. The Android lab app can start a synthetic Ubuntu job, recover missed project events and preview a Polish test request before sending it to the selected checkout. A separate [project view](docs/REMOTE-WORK.md#open-linked-project-evidence) brings a GitHub issue, decision, workflow run and pull request together in one offline page.
+**Available in the lab today** — start a synthetic Ubuntu job, receive an Android notification when it fails, and tap it to see the result. The phone can also recover missed project events, preview a typed Polish test request, or send a fixed follow-up to the original Codex thread. These flows run on a private emulator connection. The [project view](docs/REMOTE-WORK.md#open-linked-project-evidence) brings a GitHub issue, decision, workflow run and pull request together in one offline page.
 
 <a href="docs/images/android-action-preview.png"><img src="docs/images/android-action-preview.png" width="225" alt="Android preview showing the selected project, Windows test machine, repository and commit before confirmation"></a>
+
+The Windows terminal is pinned as a Git submodule. On Linux, the [window experiment](tests/lab/linux_window/README.md) shows its terminal renderer displaying real shell output on X11.
+
+<a href="docs/images/linux-terminal-window.png"><img src="docs/images/linux-terminal-window.png" width="560" alt="Linux lab window showing a shell's styled output in the AL terminal renderer after a resize"></a>
 
 *The Android lab resolves an editable instruction to a machine and commit. Editing the instruction requires a fresh preview.*
 

@@ -12,6 +12,8 @@ Use this guide to evaluate [remote project workflows](REMOTE-WORK.md) without op
 | Android Virtual Device (AVD) | Client navigation, event links, permissions, idle mode and reconnect | Repeatable Android behavior on the selected emulator image |
 | Physical Android phone | Locked-screen delivery, microphone, Polish speech, battery policy and Wi-Fi to cellular handoff | Behavior on that device, app build, carrier and power setting |
 
+Use the [Windows guest probe](../tests/lab/windows_vm/README.md) inside a dedicated Windows 11 Hyper-V guest with an active console and its viewer closed. The runner checks the guest identity, console user and an expiring launch marker before it can start AL Desktop. Headless checks on the host cover the admission rules and cleanup of the runner's process tree.
+
 The Windows and Ubuntu guests are separate VMs. Run a hardware-accelerated AVD directly on a compatible physical host. It can be a different computer. Android documents [limits on running an accelerated emulator inside another VM](https://developer.android.com/studio/run/emulator-acceleration). If a compatible host is unavailable, use a physical device and record the coverage gap.
 
 ### Keep the operator desktop quiet
@@ -112,6 +114,10 @@ The [Android conversation driver](../tests/lab/check_android_provider.py) accept
 To compare a project queue, run the [Yep Anywhere probe](../tests/lab/yep_queue/probe.py) in a clean Linux loopback-only namespace with Node 24, the stock Yep Anywhere 0.15.1 CLI and a synthetic history profile. It discards the acknowledgement for an enqueue, restarts the server and checks the item and session identities before promotion. It separately submits a duplicate to determine how the candidate treats retried submissions. A provider login prompt or queue promotion alone gives no job outcome.
 
 ### Linux PTY and terminal engine checks
+
+The [Linux window probe](../tests/lab/linux_window/README.md) drives a real terminal window on a private X11 display. A shell writes through a PTY, an external X11 client resizes the window, and the probe reads the displayed pixels back from the server. Its benchmark compares repeated application starts under the default resources and under a one-CPU affinity with a managed heap limit. It measures the terminal control in a warm guest.
+
+![Linux terminal control showing shell output after an external X11 resize](images/linux-terminal-window.png)
 
 On Linux with Python 3.11 or later run `python3 -B tests/lab/linux_pty/probe.py`. The probe starts a child under a PTY, changes its size before and during client detachment, reattaches to the same process, reads its buffered output and checks EOF, exit status and process cleanup.
 

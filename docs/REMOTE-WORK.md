@@ -71,8 +71,9 @@ If access changes while a phone is waiting for a result, check it again before r
 
 The [project evidence view](../tests/lab/project_view.py) generates an offline HTML snapshot of a public GitHub project. Pass the canonical repository slug and numeric ID, an issue number, a decision comment ID on that issue, a workflow run ID, a pull-request number and a private output file. For example:
 
-```shell
-python -B tests/lab/project_view.py --repo clickbytes/AL-Platform --repo-id 1513872592 --issue 8 --decision 8125735710 --run 52141918191 --pull 20 --output project.html
+```powershell
+# Set LAB_OUT to an existing private directory outside the checkout.
+python -B tests/lab/project_view.py --repo clickbytes/AL-Platform --repo-id 1513872592 --issue 8 --decision 8125735710 --run 52141918191 --pull 20 --output (Join-Path $env:LAB_OUT project.html)
 ```
 
 Open the file on desktop or mobile. Each record links to its authoritative source. The refresh time applies to the whole snapshot. The workflow card shows its observed conclusion and whether its commit matches the pull request. Regenerate the file to refresh it. The generator validates every requested record before replacing the previous snapshot.

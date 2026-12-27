@@ -89,7 +89,19 @@ class Server:
 
     def request(self, path, *, data=None, headers=None):
         with self.transport.open(Request(self.url + path, data=data, headers=headers or {}), timeout=5) as response:
-            return response.read(64 * 1024)
+            body = response.read(64 * 1024 + 1)
+            if len(body) > 64 * 1024:
+                raise ValueError("Unexpectedly large response to a single ntfy request")
+            return body
+
+    def cached_messages(self):
+        """Stream whole JSON records from this private topic's finite cache snapshot."""
+        with self.transport.open(self.url + "/" + self.topic + "/json?poll=1", timeout=5) as response:
+            while line := response.readline(64 * 1024 + 1):
+                if len(line) > 64 * 1024:
+                    raise ValueError("Unexpectedly large ntfy cache record")
+                if line.strip():
+                    yield json.loads(line)
 
     def publish(self, message, title="AL lab"):
         payload = self.request("/" + self.topic, data=message.encode("utf-8"), headers={
