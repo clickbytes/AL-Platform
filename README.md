@@ -2,7 +2,11 @@
 
 An integration workspace for [AL’s Terminal](https://github.com/clickbytes/AL) and the tools around it. The aim is to let you follow a GitHub issue from its design notes to a running agent, inspect its tests and resume work from another device.
 
-**Available today** — a pinned checkout of the Windows terminal, its session host and their documentation. The [isolated lab](docs/TEST-LAB.md#recover-a-job-from-android) also includes an Android test app that can start one synthetic Ubuntu job and retrieve the result after a lost reply. The platform has no separate installer or production network service.
+**Available today** — a pinned checkout of the Windows terminal and a headless integration lab. The Android lab app can start a synthetic Ubuntu job, recover missed project events and preview a Polish test request before sending it to the selected checkout. A separate [project view](docs/REMOTE-WORK.md#open-linked-project-evidence) brings a GitHub issue, decision, workflow run and pull request together in one offline page.
+
+<a href="docs/images/android-action-preview.png"><img src="docs/images/android-action-preview.png" width="225" alt="Android preview showing the selected project, Windows test machine, repository and commit before confirmation"></a>
+
+*The Android lab resolves an editable instruction to a machine and commit. Editing the instruction requires a fresh preview.*
 
 ## How the pieces fit together
 

@@ -71,6 +71,8 @@ The scripts remove successful run directories. Treat a retained HAPI profile as 
 
 Follow the pinned component's `components/terminal/tests/README.md` and `components/terminal/docs/guides/build.md` for current build and test commands. Use the same package for Desktop and SessionHost. Run protocol probes separately from native window checks.
 
+The [headless session probe](../tests/lab/terminal_session/README.md) runs against an isolated copy of the pinned host. It binds a synthetic project event to the host generation, session identifier and shell process birth, checks observer and writer transfer, then restarts that private host and attempts to open the old event. Follow the guest procedure below for native window behavior.
+
 | Action in the guest | Observe |
 | --- | --- |
 | Start a shell, emit numbered lines and detach its last view | The host keeps the process. Reattach and compare host generation, session ID, PID, start time and available history. |
@@ -97,11 +99,21 @@ For a dispatch test across machines, use the following procedure.
 4. Disconnect the client after dispatch. Reconnect and retrieve the original operation. Verify a single execution. Repeat with the target offline and a second eligible machine online. Confirm the system does not silently redirect the write.
 5. For a Git operation, use local fixtures first. Create an empty child, add a seeded child, repeat the add, advance the child branch and check a fresh recursive clone. Simulate an unavailable child remote and restore it. Record the exact gitlink, staged paths and recoverable state. Live GitHub permission tests require a separately scoped fixture.
 
+### Hosted runners and provider conversations
+
+For a GitHub-hosted dispatch, select the [manual workflow](../.github/workflows/lab-target.yml), a supported runner image, a fresh 32-digit lowercase hexadecimal operation ID and the full current `main` SHA. The runner fetches the public project, verifies the checkout and executes a fixed synthetic child. A successful record contains one observed start and the child's expected exit code 23. Check that the job received a runner and ran its verification step before interpreting the conclusion. Each dispatch is an independent attempt.
+
+The [official-client comparison](../tests/lab/check_provider_session.py) uses the already selected Codex login. Run `python -B tests/lab/check_provider_session.py --report <new-private-file.json>` in an isolated lab with Python 3.12+. It creates a synthetic conversation, waits for the first turn to finish with a separate child still alive, releases that child, observes its actual exit code, and resumes the same conversation from a fresh CLI process. The report distinguishes agent readiness, job exit and delivery to the local inbox. The provider may retain the synthetic conversation under the selected account.
+
 ### Linux PTY and terminal engine checks
 
 On Linux with Python 3.11 or later run `python3 -B tests/lab/linux_pty/probe.py`. The probe starts a child under a PTY, changes its size before and during client detachment, reattaches to the same process, reads its buffered output and checks EOF, exit status and process cleanup.
 
 To check the managed engine, build `tests/lab/linux_pty/managed/ManagedVtProbe.csproj` with .NET 10. Set the MSBuild property `CorePath` to the absolute path of the pinned `Devolutions.Terminal.Core.dll` and direct all output to the lab disk with `--artifacts-path`. Copy the complete build output to a private Linux test directory. Run `python3 -B tests/lab/linux_pty/managed/run.py /path/to/dotnet /path/to/ManagedVtProbe.dll`. The driver feeds actual PTY bytes into the engine and checks the screen cells, cursor, resize and history.
+
+The [Linux CPU renderer probe](../tests/lab/linux_pty/render/TerminalRenderProbe.csproj) links the pinned AL terminal screen and painter source. Supply the pinned terminal core DLL via `CorePath` and the matching Avalonia and Skia dependencies via `RenderAssets`. Place the Linux x64 SkiaSharp native library beside the build output in the guest. The [driver](../tests/lab/linux_pty/render/run.py) sends actual PTY output through the screen and paints a PNG on a CPU bitmap without a window. The desktop entry point still selects Win32.
+
+![A real AL terminal frame rendered offscreen on Ubuntu, with colored UTF-8 text and a cursor](images/linux-terminal-render.png)
 
 ### Review after a verified attempt
 
@@ -186,6 +198,8 @@ The driver removes the test APK and reverse mapping. Stop the disposable AVD, it
 
 ### Delivery matrix
 
+To exercise offline catch-up in the test APK, run the [inbox driver](../tests/lab/check_android_inbox.py) with the same private ADB server, serial, AVD and APK. Supply `--offline-seconds 2` for a smoke test or `--offline-seconds 3600` for the one-hour case, and `--report` with a new private JSON path. It removes the reverse mapping, stops the app, and produces interleaved events for two projects during the disconnection. After reconnect it reads the app's saved cursor, verifies ordered pages, repeats the sync and revokes access. Its JSONL progress file records when the link actually went offline. This procedure exercises catch-up on open. The matrix below covers push and wake-up separately.
+
 | Condition | What to check |
 | --- | --- |
 | Phone app open, then backgrounded | Repeat each case with the desktop active, hidden and disconnected. Record in-app delivery, desktop suppression and phone push separately. |
@@ -214,6 +228,8 @@ adb -P PORT -s SERIAL shell cmd deviceidle get deep
 Wake the emulator and confirm normal power reporting and the active state before another trial. At teardown stop only the verified disposable AVD and its dedicated ADB server.
 
 ### Polish dictation fixtures
+
+The [Android voice-preview driver](../tests/lab/check_android_voice.py) takes the same ADB, AVD and APK arguments as the inbox driver, plus a new `--report` path. It injects an editable transcript, checks ambiguous and unknown names, edits and cancels previews, and loses the network reply to an approved operation. After a force-stop, the app offers to retry the same confirmation. The driver requires one actual Windows child and the approved checkout revision. On a handset, enter the transcript with the system keyboard's dictation control and record recognition errors separately.
 
 From `tests/lab`, run `python -B -X utf8 -m voice` for the [typed preview experiment](../tests/lab/voice/__main__.py). Try **Uruchom testy projektu Łącznik API na ubuntu-lab.** Inspect the resolved project, machine, path and revision. Choose **Edytuj**, **Anuluj** or **Potwierdź**. The last choice emits the approved action as JSON. The CLI accepts trusted interactive test input. A speech client must deliver transcript text and the confirmation gesture through separate controls.
 

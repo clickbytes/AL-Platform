@@ -38,7 +38,13 @@ $aligned = Join-Path $work 'aligned.apk'
 $signed = Join-Path $work 'signed.apk'
 $apk = Join-Path $out 'al-mobile-lab.apk'
 $key = Join-Path $out 'lab-signing.p12'
-$sources = @((Join-Path $PSScriptRoot 'LabApi.java'), (Join-Path $PSScriptRoot 'MainActivity.java'))
+$sources = @(
+    (Join-Path $PSScriptRoot 'LabApi.java'),
+    (Join-Path $PSScriptRoot 'MainActivity.java'),
+    (Join-Path $PSScriptRoot 'InboxActivity.java'),
+    (Join-Path $PSScriptRoot 'InboxStore.java'),
+    (Join-Path $PSScriptRoot 'VoiceActivity.java')
+)
 
 Invoke-BuildTool (Join-Path $toolDir 'aapt2.exe') link -I $androidJar --manifest $manifest -o $unsigned
 Invoke-BuildTool (Join-Path $jdkBin 'javac.exe') --release 17 -encoding UTF-8 -classpath $androidJar -d $classes @sources

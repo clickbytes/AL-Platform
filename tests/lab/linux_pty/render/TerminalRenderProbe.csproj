@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <UseAppHost>false</UseAppHost>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AlSource>$(MSBuildThisFileDirectory)../../../../components/terminal/src</AlSource>
+    <DesktopTerminal>$(AlSource)/Apps/AL.Desktop/Terminal</DesktopTerminal>
+    <TerminalSessions>$(AlSource)/Terminal/AL.Terminal/Sessions</TerminalSessions>
+    <Contracts>$(AlSource)/Sessions/AL.Session.Contracts</Contracts>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="AL.Commands" HintPath="$(RenderAssets)/AL.Commands.dll" Private="false" />
+    <Reference Include="Avalonia.Base" HintPath="$(RenderAssets)/Avalonia.Base.dll" />
+    <Reference Include="SkiaSharp" HintPath="$(RenderAssets)/SkiaSharp.dll" />
+    <Reference Include="Devolutions.Terminal.Core" HintPath="$(CorePath)" />
+    <Compile Include="$(DesktopTerminal)/TerminalPainter.cs;$(DesktopTerminal)/TerminalGrid.cs;$(DesktopTerminal)/TerminalTheme.cs;$(DesktopTerminal)/CursorAppearance.cs" />
+    <Compile Include="$(TerminalSessions)/TerminalScreen.cs;$(TerminalSessions)/HistoryBuffer.cs;$(TerminalSessions)/SynchronizedFrame.cs;$(TerminalSessions)/ScreenLinks.cs;$(TerminalSessions)/ScreenPrompts.cs;$(TerminalSessions)/ReportedFolder.cs;$(TerminalSessions)/SubmittedLines.cs;$(TerminalSessions)/SequenceBoundary.cs;$(TerminalSessions)/ProgramStateTracker.cs;$(TerminalSessions)/AnswerPolicy.cs" />
+    <Compile Include="$(Contracts)/Frames/*.cs;$(Contracts)/Protocol/TerminalSignals.cs;$(Contracts)/Protocol/TerminalPrompts.cs" />
+  </ItemGroup>
+  <Target Name="RequirePinnedDependencies" BeforeTargets="ResolveAssemblyReferences"
+          Condition="!Exists('$(CorePath)') Or !Exists('$(RenderAssets)/SkiaSharp.dll')">
+    <Error Text="Set CorePath and RenderAssets to the pinned terminal dependencies." />
+  </Target>
+</Project>

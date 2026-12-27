@@ -10,6 +10,7 @@ from threading import Event, Thread
 
 from inbox import Denied, Gap, Inbox
 from operations import Operations
+from voice_http import ROUTES as VOICE_ROUTES, VoiceHttp, run_voice
 
 # Deterministic Git fixture produced by check_jobs.make_checkout(root, "first").
 TARGET = dict(project="demo", machine="ubuntu-lab", sha="ac608b5540a43a6cd1b097717b2da17eaf77a81f")
@@ -85,7 +86,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400)
         return self.reply(200, page)
 
-    def read_binding(self):
+    def read_json(self):
         lengths = self.headers.get_all("Content-Length", [])
         if ("Transfer-Encoding" in self.headers or self.headers.get_content_type() != "application/json"
                 or len(lengths) != 1 or not re.fullmatch(r"[1-9][0-9]{0,3}", lengths[0])):
@@ -93,7 +94,10 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(lengths[0]))
         if len(raw) != int(lengths[0]):
             raise ValueError("incomplete body")
-        binding = json.loads(raw.decode("utf8"), object_pairs_hook=unique_fields)
+        return json.loads(raw.decode("utf8"), object_pairs_hook=unique_fields)
+
+    def read_binding(self):
+        binding = self.read_json()
         if (not isinstance(binding, dict) or binding.keys() != self.server.bridge.target.keys()
                 or not all(isinstance(v, str) for v in binding.values())):
             raise ValueError("invalid binding")
@@ -102,13 +106,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized():
             return
+        bridge = self.server.bridge
+        if bridge.voice is not None and self.path in VOICE_ROUTES:
+            try:
+                payload = self.read_json()
+            except (ValueError, RecursionError):
+                return self.reply(400)
+            return self.reply(*bridge.voice.handle(self.path, self.headers["X-Lab-Ticket"], payload))
         if self.path != "/jobs":
             return self.reply(404)
         try:
             binding = self.read_binding()
         except (ValueError, RecursionError):
             return self.reply(400)
-        bridge = self.server.bridge
         if binding != bridge.target:
             return self.reply(409)
         bridge.submissions.append(binding["operationId"])
@@ -128,7 +138,9 @@ class LabServer(ThreadingHTTPServer):
 class Bridge:
     """One controller per private directory. Reservations survive bridge restarts."""
 
-    def __init__(self, directory, worker, *, enable_inbox=False):
+    def __init__(self, directory, worker, *, enable_inbox=False, enable_voice=False, voice_worker=None):
+        if enable_voice and not callable(voice_worker):
+            raise ValueError("An explicit lab worker is required for voice actions")
         directory = Path(directory)
         self.store = Operations(directory / "jobs.db")
         self.inbox = Inbox(directory / "inbox.db") if enable_inbox else None
@@ -141,6 +153,8 @@ class Bridge:
             raise ValueError("invalid operation file")
         self.target = dict(TARGET, operationId=key)
         self.ticket = secrets.token_hex(16)
+        self.voice = VoiceHttp(self.store, lambda: self.ticket, lambda binding: self.pool.submit(
+            run_voice, self.store, voice_worker, binding)) if enable_voice else None
         self.worker = worker
         self.future = None
         self.watching = Event()

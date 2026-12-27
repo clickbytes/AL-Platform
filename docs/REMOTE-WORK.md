@@ -67,6 +67,16 @@ Keep a durable event record at its source. Use source, run, attempt and event ID
 
 If access changes while a phone is waiting for a result, check it again before returning the result. A previously delivered alert cannot grant access. If the owner disables notifications, the result must remain available when they reopen the project. The [Android lab cases](TEST-LAB.md#recover-a-job-from-android) exercise these rules with a temporary local ticket.
 
+## Open linked project evidence
+
+The [project evidence view](../tests/lab/project_view.py) generates an offline HTML snapshot of a public GitHub project. Pass the canonical repository slug and numeric ID, an issue number, a decision comment ID on that issue, a workflow run ID, a pull-request number and a private output file. For example:
+
+```shell
+python -B tests/lab/project_view.py --repo clickbytes/AL-Platform --repo-id 1513872592 --issue 8 --decision 8125735710 --run 52141918191 --pull 20 --output project.html
+```
+
+Open the file on desktop or mobile. Each record links to its authoritative source. The refresh time applies to the whole snapshot. The workflow card shows its observed conclusion and whether its commit matches the pull request. Regenerate the file to refresh it. The generator validates every requested record before replacing the previous snapshot.
+
 ## Create a remote and add a submodule
 
 > Add a notifications component to this project and have Linux verify the checkout.
@@ -93,9 +103,13 @@ Record every completed step. If a response is lost, reconcile the external state
 | Branch push | Compare the remote branch head to the recorded commit. Continue on an exact match and stop on unexpected divergence. |
 | Draft PR creation | Find the draft for the same repository, head branch, head SHA and base. Reuse an exact match. Hold conflicting or ambiguous results for review. |
 
+The [creation and adoption fixture](../tests/lab/remote_creation/__init__.py) stores approval and the returned repository ID in SQLite. An interruption between repository creation and recording its ID leaves the result uncertain. To adopt a child, supply its independently verified ID and an existing approved revision. The tests use a local provider that creates real bare repositories, including fresh recursive clones. They do not require GitHub write permissions.
+
 If verification fails, keep the parent change available for inspection and report the last successful step. Resetting a VM cannot undo an external write.
 
 Run `python -B tests/lab/test_git_publication.py` from the platform root to exercise the Git publication steps with two private, file-only remotes. The test publishes a seeded child and a parent task branch, opens a fresh recursive clone and retries using the approved commit. It also checks that a conflicting remote revision stops the retry. Set the temporary directory to an existing lab directory outside the checkout.
+
+Use the [draft reconciliation command](../tests/lab/draft_pr.py) with `--repo`, `--repo-id`, `--head`, `--head-sha`, `--base` and `--base-sha` after a lost response. It reads the repository, both current branch heads and the pull requests for that branch pair from GitHub. A unique open draft at both approved revisions returns its number. A changed revision or conflicting prior state requires review.
 
 [Git operation evidence and recovery cases](https://github.com/clickbytes/AL-Platform/issues/6#issuecomment-8123540440) · [Git submodule model](https://git-scm.com/docs/gitsubmodules)
 

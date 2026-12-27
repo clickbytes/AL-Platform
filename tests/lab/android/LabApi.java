@@ -14,11 +14,13 @@ import org.json.JSONObject;
 
 final class LabApi {
     static final class AccessDenied extends IOException {}
-    private static final String BASE_URL = "http://127.0.0.1:38765";
+    static final class InboxGap extends IOException {}
+    static final String DEFAULT_ENDPOINT = "http://127.0.0.1:38765";
     private static final int TIMEOUT_MS = 5000;
     private static final int COMPLETION_TIMEOUT_MS = 26000;
     private static final int RESPONSE_LIMIT = 8192;
     private final String ticket;
+    private final String endpoint;
     private HttpURLConnection activeConnection;
     private boolean closed;
 
@@ -48,9 +50,22 @@ final class LabApi {
     }
 
     record Job(String status, Integer exitCode) {}
+    record VoiceResponse(int code, JSONObject body) {}
 
     LabApi(String ticket) {
+        this(ticket, DEFAULT_ENDPOINT);
+    }
+
+    LabApi(String ticket, String endpoint) {
+        if (!endpoint.matches("http://127\\.0\\.0\\.1:[0-9]{1,5}")) {
+            throw new IllegalArgumentException("Invalid lab endpoint");
+        }
+        int port = Integer.parseInt(endpoint.substring(endpoint.lastIndexOf(':') + 1));
+        if (port == 0 || port > 65535) {
+            throw new IllegalArgumentException("Invalid lab endpoint port");
+        }
         this.ticket = ticket;
+        this.endpoint = endpoint;
     }
 
     Binding target() throws IOException, JSONException {
@@ -59,6 +74,14 @@ final class LabApi {
 
     void submit(Binding binding) throws IOException, JSONException {
         request("/jobs", binding.toJson(), TIMEOUT_MS);
+    }
+
+    JSONObject inbox(long cursor) throws IOException, JSONException {
+        return request("/inbox?after=" + cursor, null, TIMEOUT_MS);
+    }
+
+    VoiceResponse postVoice(String action, JSONObject submission) throws IOException, JSONException {
+        return request("/voice/" + action, submission, TIMEOUT_MS, true);
     }
 
     Job status(Binding binding) throws IOException, JSONException {
@@ -100,7 +123,12 @@ final class LabApi {
     }
 
     private JSONObject request(String path, JSONObject submission, int timeoutMs) throws IOException, JSONException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(BASE_URL + path)
+        return request(path, submission, timeoutMs, false).body();
+    }
+
+    private VoiceResponse request(String path, JSONObject submission, int timeoutMs, boolean readPostResult)
+            throws IOException, JSONException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(endpoint + path)
                 .openConnection(Proxy.NO_PROXY);
         synchronized (this) {
             if (closed) {
@@ -129,29 +157,40 @@ final class LabApi {
             if (status == HttpURLConnection.HTTP_FORBIDDEN) {
                 throw new AccessDenied();
             }
+            if (status == HttpURLConnection.HTTP_GONE) {
+                throw new InboxGap();
+            }
+            if (readPostResult && (status == 404 || status == 409 || status == 422)) {
+                return new VoiceResponse(status, readJson(connection.getErrorStream()));
+            }
             if (status < 200 || status >= 300) {
                 throw new IOException("Lab request unsuccessful");
             }
-            if (submission != null) {
-                return null;
-            }
-            try (InputStream input = connection.getInputStream()) {
-                ByteArrayOutputStream body = new ByteArrayOutputStream();
-                byte[] chunk = new byte[1024];
-                int count;
-                while ((count = input.read(chunk)) != -1) {
-                    if (body.size() + count > RESPONSE_LIMIT) {
-                        throw new IOException("Lab response too large");
-                    }
-                    body.write(chunk, 0, count);
-                }
-                return new JSONObject(body.toString(StandardCharsets.UTF_8.name()));
-            }
+            JSONObject body = submission == null || readPostResult ? readJson(connection.getInputStream()) : null;
+            return new VoiceResponse(status, body);
         } finally {
             connection.disconnect();
             synchronized (this) {
                 activeConnection = null;
             }
+        }
+    }
+
+    private static JSONObject readJson(InputStream stream) throws IOException, JSONException {
+        if (stream == null) {
+            throw new IOException("Lab response missing");
+        }
+        try (InputStream input = stream) {
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            byte[] chunk = new byte[1024];
+            int count;
+            while ((count = input.read(chunk)) != -1) {
+                if (body.size() + count > RESPONSE_LIMIT) {
+                    throw new IOException("Lab response too large");
+                }
+                body.write(chunk, 0, count);
+            }
+            return new JSONObject(body.toString(StandardCharsets.UTF_8.name()));
         }
     }
 }

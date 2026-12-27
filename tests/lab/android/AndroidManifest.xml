@@ -12,6 +12,8 @@
         android:label="AL Lab"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="true">
+        <activity android:name=".InboxActivity" android:exported="true" />
+        <activity android:name=".VoiceActivity" android:exported="true" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
