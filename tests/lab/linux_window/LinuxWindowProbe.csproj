@@ -14,6 +14,7 @@
     <PackageReference Include="Avalonia.X11" Version="11.3.8" />
     <PackageReference Include="Avalonia.Skia" Version="11.3.8" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.8" />
+    <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
     <Reference Include="AL.Commands" HintPath="$(CommandsPath)" Private="false" />
     <Reference Include="Devolutions.Terminal.Core" HintPath="$(CorePath)" />
     <Compile Include="$(DesktopTerminal)/TerminalPainter.cs;$(DesktopTerminal)/TerminalGrid.cs;$(DesktopTerminal)/TerminalTheme.cs;$(DesktopTerminal)/CursorAppearance.cs" />

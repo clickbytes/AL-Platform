@@ -272,7 +272,8 @@ def _exercise(root, user, benchmark_trials):
         hashes = [{sample["frames"][index]["sha256"] for samples in trials.values() for sample in samples} for index in (0, 1)]
         report["benchmark"] = {
             "order": "default, constrained, repeated", "cache": "shared Xvfb and warm files; filesystem cache not flushed",
-            "platform": "WSL2 Linux guest", "kernel": platform.release(), "machine": platform.machine(), "cpu": cpu,
+            "platform": "WSL2 Linux guest" if "microsoft" in platform.release().lower() else "Linux",
+            "kernel": platform.release(), "machine": platform.machine(), "cpu": cpu,
             "default_allowed_logical_cpus": sorted(available), "constrained_cpu": min(available),
             "constrained_managed_gc_heap_limit_bytes": GC_LIMIT,
             "p95": "linear interpolation between observed order statistics",
@@ -283,9 +284,10 @@ def _exercise(root, user, benchmark_trials):
     return report
 
 
-def guest(root, benchmark_trials):
+def guest(root, benchmark_trials, uid=None):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    account = pwd.getpwnam("lab")
+    account = pwd.getpwnam("lab") if uid is None else pwd.getpwuid(uid)
+    require(account.pw_uid > 0, "Use an unprivileged user for the shell and window")
     user = {"user": account.pw_uid, "group": account.pw_gid, "extra_groups": []}
     try:
         return _exercise(root, user, benchmark_trials)

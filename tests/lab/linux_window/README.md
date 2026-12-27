@@ -33,6 +33,16 @@ Resize exercises the native X11 window and AL terminal grid. The synthetic shell
 
 ## Dependency advisory
 
-The pinned Avalonia X11 dependency tree resolves `Tmds.DBus.Protocol` `0.21.2`. NuGet reports `NU1903` with high severity for `CVE-2026-39959`. The advisory lists `0.21.3` as the patched release on that branch. [GitHub Advisory Database](https://github.com/advisories/GHSA-xrw6-gwf8-vvr9)
+The original WSL benchmark used Avalonia's transitive `Tmds.DBus.Protocol` `0.21.2`. NuGet reported `NU1903` with high severity for `CVE-2026-39959`. The current lab project and offline bundle pin the advisory's backport `0.21.3`. Treat the original benchmark and bundle results as separate builds. [GitHub Advisory Database](https://github.com/advisories/GHSA-xrw6-gwf8-vvr9)
 
-The fixture disables Avalonia's D-Bus menu, file picker and session management. It inherits no session bus address and uses private `/run`, `/tmp` and `XDG_RUNTIME_DIR`. These choices describe the experiment's isolation. The pinned package remains at the reported version.
+The fixture disables Avalonia's D-Bus menu, file picker and session management. It inherits no session bus address and uses private `/run`, `/tmp` and `XDG_RUNTIME_DIR`.
+
+## Prepare the offline bundle
+
+Reuse the current lab publish, CPU render bundle and downloaded Ubuntu archives. Supply the publish's NuGet cache and the pinned Devolutions.Terminal.Control 2027.1.0 package so the kit can retain the supplied notices. Set `CORE_PACKAGE` to that NUPKG. Keep the ZIP on the build drive and transfer it privately with its SHA-256.
+
+```powershell
+rtk proxy python -B tests/lab/linux_window/probe.py --publish "$LAB_OUT/publish" --render-bundle "$RENDER_BUNDLE" --archive-dir "$LAB_OUT/x11-archives" --nuget-packages "$env:NUGET_PACKAGES" --core-package "$CORE_PACKAGE" --bundle-out "$LAB_OUT/al-linux-window-v2.zip"
+```
+
+Follow the [offline run instructions](OFFLINE.md) on the second machine. They are included in the ZIP.
