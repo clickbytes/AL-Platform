@@ -50,7 +50,10 @@ def output_path(path):
     path = Path(path).absolute()
     parent = path.parent.resolve(strict=True)
     build = Path(parent.anchor) / "Build"
+    inside_source = parent.is_relative_to(Path(__file__).resolve().parents[4])
+    inside_checkout = any((directory / ".git").exists() for directory in (parent, *parent.parents))
     if (path.exists() or path.is_symlink() or parent != path.parent or not parent.is_dir()
+            or inside_source or inside_checkout
             or not parent.is_relative_to(build) or len(parent.relative_to(build).parts) < 2
             or not parent.drive or parent.drive.casefold() == "c:" or not fixed_drive(parent.anchor)):
         raise ValueError("Use a new private run directory under the resolved non-system build drive job")

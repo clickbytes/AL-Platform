@@ -58,6 +58,11 @@ class PreflightTest(unittest.TestCase):
                 output_path(args.output)
             with self.assertRaisesRegex(ValueError, "build drive"):
                 output_path(Path(__file__).parent / "forbidden-run")
+            checkout = root / "linked-checkout"
+            checkout.mkdir()
+            (checkout / ".git").write_text("gitdir: elsewhere\n")
+            with self.assertRaisesRegex(ValueError, "build drive"):
+                output_path(checkout / "forbidden-run")
 
     def test_remove_owned_profile_and_keep_report_files(self):
         with tempfile.TemporaryDirectory(prefix="avd-cleanup-") as temporary:
