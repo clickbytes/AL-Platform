@@ -138,13 +138,19 @@ class Handoff:
             if created:
                 self.active = operation
                 try:
-                    self.pool.submit(self._resume, operation)
+                    self.pool.submit(self._resume, operation, ticket)
                 except RuntimeError:
                     self.active = None
             body = self._body(row)
             return (202 if body["status"] == "pending" else 200), body, created
 
-    def _resume(self, operation):
+    def _resume(self, operation, ticket):
+        # A queued admission can outlive its grant. Recheck at worker start.
+        with self.lock:
+            if not self.authorized(ticket):
+                self.store.finish(operation, "cancelled")
+                self.active = None
+                return
         response = None
         try:
             result = self.resume(PROMPT)
@@ -155,7 +161,7 @@ class Handoff:
         finally:
             with self.lock:
                 try:
-                    self.store.finish(operation, response)
+                    self.store.finish(operation, "completed" if response is not None else "unknown", response)
                 finally:
                     self.active = None
 

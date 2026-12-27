@@ -193,6 +193,9 @@ public final class HandoffActivity extends Activity {
         if (value == JSONObject.NULL && state.equals("unknown")) {
             return new Result(UNKNOWN, "", "", true);
         }
+        if (value == JSONObject.NULL && state.equals("cancelled")) {
+            return new Result("Cancelled", "", "", true);
+        }
         throw new JSONException("Invalid follow-up status");
     }
 

@@ -51,7 +51,7 @@ class Store:
                     slot INTEGER PRIMARY KEY CHECK (slot = 1), operationId TEXT NOT NULL,
                     status TEXT NOT NULL, response TEXT,
                     CHECK ((status = 'completed' AND response IS NOT NULL)
-                        OR (status IN ('pending', 'unknown') AND response IS NULL))
+                        OR (status IN ('pending', 'unknown', 'cancelled') AND response IS NULL))
                 );
             """)
             db.execute("INSERT OR IGNORE INTO binding VALUES (1, ?)", (encoded,))
@@ -78,8 +78,7 @@ class Store:
         with self._connection() as db:
             return self._read(db)
 
-    def finish(self, operation, response):
-        status = "completed" if response is not None else "unknown"
+    def finish(self, operation, status, response=None):
         with self._connection() as db:
             updated = db.execute("""
                 UPDATE followup SET status = ?, response = ?

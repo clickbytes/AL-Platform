@@ -105,6 +105,8 @@ Record every completed step. If a response is lost, reconcile the external state
 
 The [creation and adoption fixture](../tests/lab/remote_creation/__init__.py) stores approval and the returned repository ID in SQLite. An interruption between repository creation and recording its ID leaves the result uncertain. To adopt a child, supply its independently verified ID and an existing approved revision. The tests use a local provider that creates real bare repositories, including fresh recursive clones. They do not require GitHub write permissions.
 
+Before publishing a ref, the [publication journal](../tests/lab/remote_creation/journal.py) binds the parent identity and base, task ref, submodule path, child identity and approved pin to the operation. It retains the candidate commit and its incremental Git bundle. A fresh clone can therefore restore the exact commit after losing the original clone or the push acknowledgement. A different task ref or replacement parent repository stops the retry.
+
 If verification fails, keep the parent change available for inspection and report the last successful step. Resetting a VM cannot undo an external write.
 
 Run `python -B tests/lab/test_git_publication.py` from the platform root to exercise the Git publication steps with two private, file-only remotes. The test publishes a seeded child and a parent task branch, opens a fresh recursive clone and retries using the approved commit. It also checks that a conflicting remote revision stops the retry. Set the temporary directory to an existing lab directory outside the checkout.

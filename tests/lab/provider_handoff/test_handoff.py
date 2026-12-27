@@ -179,6 +179,23 @@ class HandoffTest(unittest.TestCase):
                 self.assertEqual(_request(bridge, "POST", "/followup", BODY, ticket=ticket), (403, None))
             self.assertEqual(calls, [PROMPT])
 
+    def test_revocation_cancels_a_reserved_followup_before_worker_start(self):
+        with _fixture() as (directory, binding):
+            gate, calls = Event(), []
+            with Handoff(directory, binding, calls.append) as bridge:
+                # Occupy the single worker until the HTTP admission has returned.
+                bridge.pool.submit(gate.wait, 5)
+                try:
+                    self.assertEqual(_request(bridge, "POST", "/followup", BODY)[0], 202)
+                    bridge.revoke()
+                finally:
+                    gate.set()
+            self.assertEqual(calls, [])
+            with Handoff(directory, binding, _never_resume) as reopened:
+                answer = _request(reopened, "GET", "/followup/" + OPERATION)
+                self.assertEqual(answer, (200, {**binding.public(), "operationId": OPERATION,
+                                               "status": "cancelled", "response": None}))
+
     def test_unapproved_requests_do_not_reserve_or_dispatch(self):
         with _fixture() as (directory, binding):
             with Handoff(directory, binding, _never_resume) as bridge:

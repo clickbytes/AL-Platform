@@ -96,8 +96,7 @@ class Creation:
             raise ReviewRequired("Remote identity, destination or visibility no longer matches")
         return found
 
-    def resolve(self, approval):
-        """Find the recorded remote, or make one initial, explicitly approved create call."""
+    def validate(self, approval):
         if not isinstance(approval, Approval) or not all(isinstance(value, str) for value in (
                 approval.operation, approval.owner, approval.name, approval.visibility, approval.mode)):
             raise ValueError("Invalid approval")
@@ -109,6 +108,10 @@ class Creation:
                 or (approval.mode == "create" and approval.approved_id is not None)
                 or (approval.mode == "adopt" and not _id(approval.approved_id))):
             raise ValueError("Invalid repository approval")
+
+    def resolve(self, approval):
+        """Find the recorded remote, or make one initial, explicitly approved create call."""
+        self.validate(approval)
         new, recorded_id = self._claim(approval)
         try:
             if recorded_id is not None:

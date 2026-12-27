@@ -1,12 +1,15 @@
 """Deliver a real job result through a private ntfy server and open it on Android."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
 import secrets
+import shlex
 import shutil
 import tempfile
+from threading import Event
 import time
 
 from check_android_inbox import _map, _require_identity, _reverse_hosts
@@ -14,6 +17,7 @@ from check_jobs import require
 from check_mobile import Emulator, PACKAGE, SOCKET
 from mobile_bridge import Bridge
 from ntfy.isolated import Server
+from ntfy.outbox import Outbox
 from wsl_job import WslJob
 
 
@@ -37,12 +41,11 @@ def publish(server, operation, message):
 
 
 def matching_notification(guest, message):
-    dump = guest.shell("dumpsys", "notification", "--noredact")
-    # Only current records count. History may still contain previously dismissed messages.
-    active = dump.partition("Notification List:")[2].partition("Enqueued Notification List:")[0]
-    for entry in active.split("NotificationRecord(")[1:]:
-        lines = entry.splitlines()
-        if lines and "pkg=" + PUSH in lines[0] and TITLE in entry and message in entry:
+    for key in guest.shell("cmd", "notification", "list").splitlines():
+        if "|" + PUSH + "|" not in key:
+            continue
+        entry = guest.shell("cmd", "notification", "get", shlex.quote(key))
+        if TITLE in entry and message in entry:
             return True
     return False
 
@@ -56,10 +59,15 @@ def await_message(guest, message, seconds):
     return False
 
 
-def tap_notification(guest, message, hidden):
+def tap_notification(guest, message, hidden, captures):
     guest.shell("cmd", "statusbar", "expand-notifications")
     try:
-        display = guest.screen(message, packages=("android", "com.android.systemui", PUSH), timeout=20)
+        try:
+            display = guest.screen(message, packages=("android", "com.android.systemui", PUSH), timeout=20)
+        except RuntimeError:
+            if captures:
+                guest.capture(captures / "shade-diagnostic.png")
+            raise
         require(not any(value in text for text in display if text for value in hidden),
                 "Project details in notification shade")
         guest.tap(display[message])
@@ -73,7 +81,39 @@ def open_link(guest, reference):
     require("Status: ok" in output, "Android could not route the opaque link")
 
 
-def exercise(guest, args, bridge, worker, server):
+@contextmanager
+def idle_window(guest, args):
+    if not args.idle_seconds:
+        yield 0.0
+        return
+    require(guest.shell("cmd", "deviceidle", "get", "deep") == "ACTIVE", "Expected an active fresh guest")
+    try:
+        guest.shell("dumpsys", "battery", "unplug")
+        guest.shell("input", "keyevent", "KEYCODE_SLEEP")
+        guest.shell("dumpsys", "deviceidle", "force-idle")
+        require(guest.shell("cmd", "deviceidle", "get", "deep") == "IDLE", "Guest did not reach deep idle")
+        start = time.monotonic()
+        observations = []
+        while True:
+            elapsed = time.monotonic() - start
+            require(guest.shell("cmd", "deviceidle", "get", "deep") == "IDLE", "Guest left forced idle")
+            observations.append(round(elapsed, 2))
+            args.report.with_suffix(".idle.json").write_text(json.dumps(observations), encoding="utf-8")
+            if elapsed >= args.idle_seconds:
+                break
+            time.sleep(min(60, args.idle_seconds - elapsed))
+        yield elapsed
+    finally:
+        _require_identity(guest, args.avd)
+        guest.shell("dumpsys", "deviceidle", "unforce")
+        guest.shell("dumpsys", "battery", "reset")
+        guest.shell("input", "keyevent", "KEYCODE_WAKEUP")
+        guest.shell("wm", "dismiss-keyguard")
+        guest.shell("input", "keyevent", "KEYCODE_HOME")
+        guest.verify_home()
+
+
+def exercise(guest, args, bridge, worker, server, admit):
     operation = bridge.target["operationId"]
     host = "tcp:" + str(bridge.http.server_port)
     require(PUSH_SOCKET not in guest.adb("reverse", "--list"), "Notification port already mapped")
@@ -91,28 +131,33 @@ def exercise(guest, args, bridge, worker, server):
         guest.screen("127.0.0.1:38766/" + server.topic, packages=(PUSH,), timeout=30)
         guest.launch("--es", "ticket", bridge.ticket)
         guest.tap(guest.screen("Run tests")["Run tests"])
-        try:
-            guest.screen("No reply received")
-            guest.shell("input", "keyevent", "KEYCODE_HOME")
-            guest.verify_home()
-            require(worker.started.wait(15), "No observed job start")
-        finally:
-            worker.release.set()
-        result = bridge.future.result(timeout=45)
-        require(result == dict(bridge.target, status="failed", exitCode=23), "Wrong Ubuntu job result")
+        guest.screen("No reply received")
         original = list(bridge.lookups)
         open_link(guest, secrets.token_hex(16))
         guest.screen("Job unavailable")
         require(bridge.lookups == original, "Wrong job reference made a lookup")
         guest.shell("input", "keyevent", "KEYCODE_HOME")
         guest.verify_home()
-        before = time.monotonic()
-        event = publish(server, operation, MESSAGE)
-        require(event["event"] == "message" and event["message"] == MESSAGE, "Publish failed")
-        require(await_message(guest, MESSAGE, 35), "No active ntfy notification for the job")
+        with idle_window(guest, args) as idle_seconds:
+            admit.set()
+            require(worker.started.wait(25), "No observed job start")
+            result = bridge.future.result(timeout=45)
+            require(result == dict(bridge.target, status="failed", exitCode=23), "Wrong Ubuntu job result")
+            before = time.monotonic()
+            outbox = Outbox(bridge.store.path_to_db.with_name("push-outbox.sqlite"))
+            event = outbox.deliver(server, "job-exit", operation)
+            retry = outbox.deliver(server, "job-exit", operation)
+            require(event["status"] == "sent" and event == retry, "Publication retry changed the receipt")
+            observed = await_message(guest, MESSAGE, 35)
+            if args.idle_seconds:
+                require(guest.shell("cmd", "deviceidle", "get", "deep") == "IDLE",
+                        "Could not attribute notification observation to deep idle")
+            observed_ms = round((time.monotonic() - before) * 1000) if observed else None
+        if not observed:
+            require(args.idle_seconds and await_message(guest, MESSAGE, 40), "Notification did not recover")
         latency = round((time.monotonic() - before) * 1000)
         hidden = list(bridge.target.values()) + ["Exit code 23"]
-        tap_notification(guest, MESSAGE, hidden)
+        tap_notification(guest, MESSAGE, hidden, args.captures)
         guest.screen("Job details", "failed", "Exit code 23", *bridge.target.values(), timeout=20)
         if args.captures:
             guest.capture(args.captures / "push-job-details.png")
@@ -121,10 +166,10 @@ def exercise(guest, args, bridge, worker, server):
         guest.verify_home()
         second = "A project update is available"
         second_event = publish(server, operation, second)
-        require(second_event["id"] != event["id"], "Expected an independent second alert")
+        require(second_event["id"] != event["remoteId"], "Expected an independent second alert")
         require(await_message(guest, second, 35), "No second ntfy notification")
         bridge.ticket = secrets.token_hex(16)
-        tap_notification(guest, second, hidden)
+        tap_notification(guest, second, hidden, args.captures)
         denied = guest.screen("Access denied", timeout=20)
         require(not any(value in denied for value in hidden), "Revoked job details visible")
         require(bridge.denied.is_set() and worker.starts == [operation] and bridge.submissions == [operation],
@@ -132,7 +177,10 @@ def exercise(guest, args, bridge, worker, server):
         return dict(publisher="self-hosted ntfy 2.39.0", subscriber="ntfy Android 1.26.0 fdroid",
                     apiLevel=36, delivery="foreground subscription service on ADB loopback",
                     source="Ubuntu HAPI child", childExit=23, childStarts=1,
-                    postedAlerts=2, detectionMs=latency, firstTap="correct job", secondTap="access denied",
+                    postedAlerts=2, detectionMs=observed_ms if observed else latency,
+                    idleSecondsBeforeJob=round(idle_seconds, 2),
+                    observedWhileIdle=observed if args.idle_seconds else None,
+                    firstTap="correct job", secondTap="access denied",
                     wrongLinkLookupCount=0, sha=bridge.target["sha"])
     finally:
         _require_identity(guest, args.avd)
@@ -154,6 +202,8 @@ def main():
     parser.add_argument("--ntfy-exe", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--captures", type=Path)
+    parser.add_argument("--idle-seconds", type=int, choices=(0, 2, 3600), default=0,
+                        help="Hold the emulated phone in verified deep idle before starting the job")
     args = parser.parse_args()
     args.report = args.report.resolve()
     if args.report.exists() or not args.report.parent.is_dir():
@@ -171,8 +221,20 @@ def main():
                 install(guest, apk, package)
                 installed.append(package)
             worker = WslJob()
-            with Server(args.ntfy_exe, directory) as server, Bridge(directory, worker) as bridge:
-                report = exercise(guest, args, bridge, worker, server)
+            admit, abandoned = Event(), Event()
+
+            def queued(binding, started):
+                if not admit.wait(args.idle_seconds + 120) or abandoned.is_set():
+                    raise RuntimeError("The test did not release its queued job")
+                worker.release.set()
+                return worker(binding, started)
+
+            with Server(args.ntfy_exe, directory) as server, Bridge(directory, queued) as bridge:
+                try:
+                    report = exercise(guest, args, bridge, worker, server, admit)
+                finally:
+                    abandoned.set()
+                    admit.set()
         finally:
             _require_identity(guest, args.avd)
             for package in reversed(installed):
