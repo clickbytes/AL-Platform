@@ -59,10 +59,11 @@ The check refuses to run as root or with an interface other than loopback. It cr
 
 The real HAPI job supervisor starts the fixture. The fixture waits for the driver to confirm the running meter, then finishes with exit code 23. The driver checks the failed meter, stops the runner, verifies the process has exited and checks the failed meter again after restarting the hub. An online listing can lag process exit. Recheck the target before dispatch. No model, phone, relay or push service participates.
 
-Two optional flags exercise separate failure modes.
+Three optional flags exercise separate failure modes.
 
 - `--finish-offline` stops the hub while the job is running. The driver releases the child and reads its final JSON record before restarting the hub. The supervisor must report the original exit code and the hub must eventually retain the failure. This tests a brief hub outage with the supervisor still alive. It does not simulate a host reboot.
 - `--measure-offline` polls the online list once per second after the runner PID disappears. The test stops waiting after 90 seconds. Record the first offline sample as a measurement for that environment. Do not rely on a fixed timeout when choosing a machine.
+- `--probe-replay` invokes the same local CLI job twice in sequence with the same session and key, then runs a different key once as a control. Each child appends a marker in the temporary hub directory. Compare starts, distinct run IDs observed after each invocation and final job list rows. A successful probe means the measurements completed. Two starts for the repeated key demonstrate duplicate execution even if only one row appears. A CLI error interrupts the probe. This does not exercise remote dispatch or network retries. See [lost replies](REMOTE-WORK.md#recover-after-a-lost-reply).
 
 The scripts remove successful run directories. Treat a retained HAPI profile as sensitive. Inspect it only inside the isolated guest, verify the runner and hub have stopped and reset the guest before reusing it for another controller. Never publish raw settings or logs.
 
@@ -84,6 +85,10 @@ Keep host-protocol results and screen observations separate. Link findings to [t
 
 A Linux runner can execute a candidate's own tools independently of a native AL Linux host. The pinned AL runtime targets Windows.
 
+For a preliminary HAPI directory check in a single guest, use one loopback hub and two runners. Give each runner a separate `HOME`, `HAPI_HOME`, working directory and workspace root. Put a different Git checkout named `demo` under each root. Start the runners one at a time and record the new machine ID from `/api/machines` after each registration. Verify distinct IDs and live process IDs. For each machine, submit both absolute paths to `POST /api/machines/{id}/list-directory`. Require `success: true` only for its own path and a workspace denial for the other. Stop both runners using their own profiles. This checks only directory browsing.
+
+For a dispatch test across machines, use the following procedure.
+
 1. Prepare two fixtures with the same display name, different remote identities and distinguishable commits. Map one to the Windows guest and one to Ubuntu. Use a harmless test job that writes the run ID and revision to its own output.
 2. Start the job from an authorized client. Check the effective OS user, target, checkout and revision on the executing host. Try an ambiguous alias and a path outside the allowed root. Both requests should stop before launch.
 3. Let an agent finish its reply while the child job still runs. Force the job to fail. Check the phone records the failed attempt and never labels the earlier agent reply a passing test.
@@ -94,13 +99,38 @@ A Linux runner can execute a candidate's own tools independently of a native AL 
 
 Use a disposable AVD profile on a physical test machine with its data and caches in the test storage area. For Firebase messaging, select an image with [Google APIs and suitable Play services](https://firebase.google.com/docs/cloud-messaging/android/client). Use a client build with working push registration. A private build can require different credentials from a store build.
 
-For a preconfigured AVD named `AL_Test`, the [Android emulator command line](https://developer.android.com/studio/run/emulator-commandline) supports a background launch without a graphical window.
+Keep the SDK image read-only and use separate writable Android user and AVD directories. Verify the Java runtime selected by the command-line tools. On Windows, start helper processes hidden with redirected streams. A daemon can inherit a test harness pipe and prevent the harness from returning even when the daemon has started.
+
+Reserve an unused loopback port for a dedicated ADB server. Replace `PORT` throughout with that port. In the test processes only, set `ANDROID_ADB_SERVER_PORT` to the port number and `ADB_SERVER_SOCKET` to `tcp:127.0.0.1:PORT`. Start the server in a separate hidden process with `adb -L tcp:PORT nodaemon server`. Confirm that it listens only on loopback.
+
+For a preconfigured AVD named `AL_Test`, the [Android emulator command line](https://developer.android.com/studio/run/emulator-commandline) supports a background launch without a graphical window. Use an unused even `CONSOLE_PORT` with its adjacent port free.
 
 ```sh
-emulator @AL_Test -no-window -no-snapshot
+emulator -avd AL_Test -port CONSOLE_PORT -no-window -no-audio -no-snapshot
 ```
 
-The snapshot flag disables Quick Boot loading and saving. Writable app data can still persist. Use a fresh test profile or restore the prepared baseline between trials. Identify the correct emulator serial with `adb devices`. Always target that serial explicitly.
+The snapshot flag disables Quick Boot loading and saving. Writable app data can still persist. Use a fresh test profile or restore the prepared baseline between trials.
+
+### Check local notification handling
+
+Pass the same `-P PORT` to each ADB client command, including the idle checks below. Replace `SERIAL` with the expected `emulator-<console port>` serial. Never use a physical device for these shell probes.
+
+```sh
+adb -P PORT devices
+adb -P PORT -s SERIAL emu avd name
+adb -P PORT -s SERIAL shell getprop sys.boot_completed
+```
+
+Stop unless the name matches the dedicated test AVD and the guest reports `1`. Record the image revision, Android API level, Play services and input method locales. A declared keyboard locale cannot verify speech recognition.
+
+Choose a unique tag per attempt. After verifying the tag is absent, post a local notification. For example, on a fresh fixture use the following commands.
+
+```sh
+adb -P PORT -s SERIAL shell cmd notification post -t AL_Lab al_lab_awake Synthetic_local_event
+adb -P PORT -s SERIAL shell cmd notification list
+```
+
+Poll for the exact tag with a bounded timeout. If the result is unclear, check the active records in `dumpsys notification` inside the disposable guest. Ignore history and avoid saving the full dump. Record elapsed time from ADB post to observation and the presence of the tag. A successful post command alone cannot confirm registration. Even an active tag cannot confirm visible presentation, remote delivery or a working tap destination. Use distinct tags for the awake, idle and manually forwarded job cases.
 
 ### Delivery matrix
 
@@ -116,16 +146,20 @@ The snapshot flag disables Quick Boot loading and saving. Writable app data can 
 For a controlled idle check, turn the emulator screen off, replace `SERIAL` with its verified identifier and use the [Android Doze test procedure](https://developer.android.com/training/monitoring-device-state/doze-standby). Keep a second control shell available for cleanup.
 
 ```sh
-adb -s SERIAL shell dumpsys battery unplug
-adb -s SERIAL shell dumpsys deviceidle force-idle
+adb -P PORT -s SERIAL shell dumpsys battery unplug
+adb -P PORT -s SERIAL shell dumpsys deviceidle force-idle
+adb -P PORT -s SERIAL shell cmd deviceidle get deep
 ```
 
-Trigger the test event from the job host. Always leave forced idle and restore battery reporting, including after a failed test.
+Confirm the state is `IDLE` before posting the idle marker. For a separate remote test, trigger the event from the job host. Always leave forced idle and restore battery reporting, including after a failed test.
 
 ```sh
-adb -s SERIAL shell dumpsys deviceidle unforce
-adb -s SERIAL shell dumpsys battery reset
+adb -P PORT -s SERIAL shell dumpsys deviceidle unforce
+adb -P PORT -s SERIAL shell dumpsys battery reset
+adb -P PORT -s SERIAL shell cmd deviceidle get deep
 ```
+
+Wake the emulator and confirm normal power reporting and the active state before another trial. At teardown stop only the verified disposable AVD and its dedicated ADB server.
 
 ### Polish dictation fixtures
 

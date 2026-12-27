@@ -43,6 +43,14 @@ A tap opens the specific event. The intake screen should keep **Needs a decision
 
 The inbox holds facts. The action queue holds the owner's pending instructions. Reading an event cannot execute a queued instruction. After a restart, keep ambiguous or expired instructions on hold. Show the reason, with options to inspect, edit, cancel or approve a fresh request.
 
+### Recover after a lost reply
+
+If a phone loses its connection just after **Run tests**, show **Checking whether the job started**. Look up the original operation on the assigned host. Opening the app again or tapping the same notification should take the user to that attempt.
+
+The host must reserve the operation ID durably before launch. For an authorized repeat with the same actor, target, revision and parameters, return the recorded attempt. Reject a reused ID with different inputs. If the host stopped between reserving the operation and recording the process, reconcile with the executor. Keep the outcome unknown until there is evidence. A single row in a job list cannot establish how many processes ran.
+
+An explicit **Run again** creates a fresh operation and attempt after checking the target. During a network outage, never dispatch a copy to a different machine just because it appears online.
+
 ## Decide what finished
 
 | Signal | Evidence to display | Safe interpretation |

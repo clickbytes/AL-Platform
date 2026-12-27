@@ -121,9 +121,15 @@ class Hub:
                                               "path": str(path), "flavor": "codex"}}
         return request("/cli/sessions", self.secret, body)["session"]["id"]
 
+    def job_rows(self, session, key):
+        lines = self.cli("job", "list", session).splitlines()
+        # Active jobs have a leading star in the 0.37.5 CLI.
+        fields = [line.strip().removeprefix("* ").split(" · ") for line in lines]
+        return [row for row in fields if len(row) >= 3 and row[0] == key]
+
     def check_meter(self, session, expected):
-        row = self.cli("job", "list", session)
-        require("late-test" in row and f"· {expected} ·" in row, f"meter missing {expected}")
+        rows = self.job_rows(session, "late-test")
+        require(len(rows) == 1 and rows[0][2] == expected, f"late-test meter missing {expected}")
 
     def finish_during_outage(self, child, signal):
         self.stop()
@@ -167,12 +173,49 @@ class Hub:
         print("exit=23 meter=failed")
 
 
+def probe_replay(hub, session):
+    """Count actual child starts independently of the displayed job list."""
+    ledger = hub.base / "starts"
+    require(not ledger.exists(), "replay probe needs a fresh directory")
+    marker = (
+        "import sys\n"
+        "with open('starts', 'a', encoding='ascii') as f:\n"
+        "    print(sys.argv[1], file=f)\n"
+    )
+    previous = []
+    trial_ids = set()
+    for index, key in enumerate(("trial-a", "trial-a", "control-b")):
+        hub.cli("job", "run", session, key, "--label", "fixture", "--progress", "unknown",
+                "--", sys.executable, "-B", "-c", marker, key)
+        starts = ledger.read_text(encoding="ascii").splitlines()
+        # Only the second invocation is allowed to be deduplicated.
+        if index != 1 or starts != previous:
+            require(starts == previous + [key], "unexpected replay probe ledger")
+        previous = starts
+        if key == "trial-a":
+            rows = hub.job_rows(session, key)
+            ids = {field.removeprefix("runId ") for row in rows for field in row
+                   if field.startswith("runId ")}
+            require(ids and "" not in ids, "missing trial run ID")
+            trial_ids.update(ids)
+
+    print(f"trial-a distinct run IDs observed={len(trial_ids)}")
+    for key in ("trial-a", "control-b"):
+        count = len(hub.job_rows(session, key))
+        require(count > 0, "missing probe job in listing")
+        print(f"{key} starts={starts.count(key)} rows={count}")
+    if starts.count("trial-a") > 1:
+        print("Duplicate execution observed. Do not retry on the basis of the job key.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--finish-offline", action="store_true",
                         help="Stop the hub until the child emits its final result")
     parser.add_argument("--measure-offline", action="store_true",
                         help="Poll for removal of the stopped runner for up to 90 seconds")
+    parser.add_argument("--probe-replay", action="store_true",
+                        help="Measure child starts when the same local job key is reused")
     args = parser.parse_args()
     require(sys.platform == "linux" and os.geteuid() != 0, "use a dedicated Linux test user")
     require([name for _, name in socket.if_nameindex()] == ["lo"],
@@ -189,6 +232,8 @@ def main():
                 machine = hub.check_root(root)
                 session = hub.synthetic_session(path, machine)
                 hub.check_late_failure(session, path, sha, args.finish_offline)
+                if args.probe_replay:
+                    probe_replay(hub, session)
             finally:
                 failure = sys.exception()
                 try:
