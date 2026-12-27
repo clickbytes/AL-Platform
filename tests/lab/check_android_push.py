@@ -92,15 +92,48 @@ def check_job_feed(guest, bridge, operation, captures):
     guest.tap(inbox["Sync"])
     denied = guest.screen("Access denied", "Events 0", "Cursor 0")
     require(not any(operation in text for text in denied if text), "Revoked inbox exposed the operation")
+    # Revoking only the feed leaves the independent job grant valid.
+    before_back = list(bridge.lookups)
+    guest.shell("input", "keyevent", "KEYCODE_BACK")
+    page = guest.screen("Project inbox", "Failed", "Exit code 23", *bridge.target.values())
+    require(bridge.lookups == before_back + ["failed"], "Back did not reauthorize the saved job")
+    guest.tap(page["Project inbox"])
+    inbox = guest.screen("Sync")
     item = dict(project="demo", source="fixture", attempt="renewal", kind="completion")
     bridge.inbox.append(dict(item, event="before", message="While access was revoked"))
     bridge.inbox.grant("phone", "demo")
     bridge.inbox.append(dict(item, event="after", message="After access was renewed"))
-    guest.tap(denied["Sync"])
+    guest.tap(inbox["Sync"])
     renewed = guest.screen("Up to date", "Events 1", "Cursor 3", "3. After access was renewed")
     require(not any(operation in text or "While access was revoked" in text for text in renewed if text),
             "The new grant exposed history from before enrollment")
+
+
+def check_inbox_return(guest, args, bridge):
+    # While the job host is unreachable, Back and its retry screen must hide the old result.
+    _require_identity(guest, args.avd)
+    guest.adb("reverse", "--remove", SOCKET)
+    try:
+        guest.shell("input", "keyevent", "KEYCODE_BACK")
+        unavailable = guest.screen("The saved attempt could not be verified.", "Check status")
+        require_job_hidden(unavailable, bridge)
+    finally:
+        _map(guest, args.avd, "tcp:" + str(bridge.http.server_port))
+    guest.tap(unavailable["Check status"])
+    page = guest.screen("Project inbox", "Failed", "Exit code 23", *bridge.target.values())
+    guest.tap(page["Project inbox"])
+    inbox = guest.screen("Sync")
+    bridge.ticket = secrets.token_hex(16)
+    guest.tap(inbox["Sync"])
+    guest.screen("Access denied", "Events 0", "Cursor 0")
+    bridge.denied.clear()
     guest.shell("input", "keyevent", "KEYCODE_BACK")
+
+
+def require_job_hidden(screen, bridge):
+    private = [*bridge.target.values(), "Exit code 23", "Failed"]
+    require(not any(value in text for text in screen if text for value in private),
+            "An unverified job screen exposed the saved result")
 
 
 def seed_standalone_inbox(guest, args, directory):
@@ -151,13 +184,13 @@ def check_muted_result(guest, args, bridge, worker, server, event, baseline, ori
     expected_lookups = original + ["failed"]
     if args.job_feed:
         check_job_feed(guest, bridge, operation, args.captures)
-        expected_lookups.append("failed")
-        page = guest.screen("Check status")
-    bridge.ticket = secrets.token_hex(16)
-    guest.tap(page["Check status"])
-    denied = guest.screen("Access denied", timeout=20)
-    require(not any(value in text for text in denied if text for value in [*values, "Exit code 23", "Failed"]),
-            "Revoked job details remained visible")
+        check_inbox_return(guest, args, bridge)
+        expected_lookups += ["failed"] * 3  # Cold reopen, authorized Back, then retry after offline Back.
+    else:
+        bridge.ticket = secrets.token_hex(16)
+        guest.tap(page["Check status"])
+    denied = guest.screen("AL Lab", "Access denied", timeout=20)
+    require_job_hidden(denied, bridge)
     require(bridge.denied.is_set() and worker.starts == [operation] and bridge.submissions == [operation]
             and bridge.lookups == expected_lookups, "Access or job cardinality changed during manual recovery")
     return dict(publisher="self-hosted ntfy 2.39.0", subscriber="ntfy Android 1.26.0 fdroid",
@@ -166,8 +199,10 @@ def check_muted_result(guest, args, bridge, worker, server, event, baseline, ori
                 source="Ubuntu HAPI child", notificationPermission="denied", providerCacheRecords=1,
                 repeatedPublicationSameReceipt=True, matchingActiveNotifications=0, newNtfyKeysObserved=0,
                 baselineActiveNtfyKeys=len(baseline), observationSeconds=round(elapsed, 2),
-                notificationManagerSamples=samples, manualOpen="verified original job", manualRefresh="access denied",
+                notificationManagerSamples=samples, manualOpen="verified original job",
+                revokedJobRead="denied on Inbox Back" if args.job_feed else "denied on manual refresh",
                 projectInbox="one operation after cold reopen; cleared after revocation" if args.job_feed else None,
+                inboxBack="authorized, offline and revoked" if args.job_feed else None,
                 renewedProjectGrant="only the new post-grant event" if args.job_feed else None,
                 wrongLinkLookupCount=0, sha=bridge.target["sha"])
 

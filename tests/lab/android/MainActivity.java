@@ -47,6 +47,7 @@ public final class MainActivity extends Activity {
     private LinearLayout content;
     private boolean details;
     private boolean watching;
+    private boolean refreshOnResume;
     private int request;
 
     @Override
@@ -86,7 +87,16 @@ public final class MainActivity extends Activity {
             return;
         }
         details = isNoticeTap(getIntent());
-        refresh();
+        refreshOnResume = true;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (refreshOnResume) {
+            refreshOnResume = false;
+            refresh();
+        }
     }
 
     @Override
@@ -168,12 +178,7 @@ public final class MainActivity extends Activity {
     private void readStatus(boolean waitForCompletion) {
         watching = waitForCompletion;
         String title = details ? "Job details" : "Test run";
-        if (details) {
-            content.removeAllViews();
-            text("Verifying access…", 18, INK, true, 0);
-        } else {
-            screen(title, waitForCompletion ? "Watching" : "Checking the saved attempt…", null, null);
-        }
+        status(title, waitForCompletion ? "Watching" : "Verifying access…");
         LabApi.Binding selected = binding;
         run(() -> {
             LabApi.Job job = waitForCompletion ? api.completion(selected) : api.status(selected);
@@ -191,8 +196,7 @@ public final class MainActivity extends Activity {
                 }
                 action("Check status", this::refresh);
                 if (state.getBoolean("projectInbox", false)) {
-                    action("Project inbox", () -> startActivity(new Intent(this, InboxActivity.class)
-                            .putExtra("jobView", true).putExtra(TICKET, state.getString(TICKET, null))));
+                    action("Project inbox", this::openProjectInbox);
                 }
             };
         }, () -> {
@@ -200,9 +204,18 @@ public final class MainActivity extends Activity {
             if (waitForCompletion) {
                 showNoReply();
             } else {
-                screen(title, "The saved attempt could not be verified.", "Check status", this::refresh);
+                status(title, "The saved attempt could not be verified.");
+                action("Check status", this::refresh);
             }
         });
+    }
+
+    private void openProjectInbox() {
+        // Back navigation can preview this activity before onResume runs.
+        status("AL Lab", "Verifying access…");
+        refreshOnResume = true;
+        startActivity(new Intent(this, InboxActivity.class)
+                .putExtra("jobView", true).putExtra(TICKET, state.getString(TICKET, null)));
     }
 
     private boolean isNoticeTap(Intent intent) {
@@ -289,10 +302,14 @@ public final class MainActivity extends Activity {
         getWindow().getInsetsController().setSystemBarsAppearance(lightBars, lightBars);
     }
 
-    private void screen(String title, String status, String action, Runnable command) {
+    private void status(String title, String message) {
         content.removeAllViews();
         text(title, 30, INK, true, 0).setAccessibilityHeading(true);
-        text(status, 18, ACCENT, true, 8).setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        text(message, 18, ACCENT, true, 8).setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+    }
+
+    private void screen(String title, String message, String action, Runnable command) {
+        status(title, message);
         if (binding != null) {
             field("Project", binding.project(), false);
             field("Machine", binding.machine(), false);
