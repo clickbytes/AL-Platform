@@ -22,6 +22,7 @@ The terminal remains a complete local application. Projects, workspaces, panes, 
 | How would a voice request become a reviewed change? | [Remote project workflows](docs/REMOTE-WORK.md) |
 | Where can GUI tests run without disturbing the operator? | [Isolated test lab](docs/TEST-LAB.md) |
 | Can the phone recover a job after the connection drops? | [Android and Ubuntu test](docs/TEST-LAB.md#recover-a-job-from-android) |
+| Can the phone continue the same agent conversation? | [Android to Codex handoff](docs/TEST-LAB.md#hosted-runners-and-provider-conversations) |
 
 The [research summary](https://github.com/clickbytes/AL-Platform/issues/3#issuecomment-8123613790) compares existing tools for agents, notifications and automation. The [lab epic](https://github.com/clickbytes/AL-Platform/issues/8) tracks device verification. Neither the tools nor the guest images are bundled with this checkout.
 

@@ -51,6 +51,7 @@ final class LabApi {
 
     record Job(String status, Integer exitCode) {}
     record VoiceResponse(int code, JSONObject body) {}
+    record FollowupResponse(int code, JSONObject body) {}
 
     LabApi(String ticket) {
         this(ticket, DEFAULT_ENDPOINT);
@@ -82,6 +83,15 @@ final class LabApi {
 
     VoiceResponse postVoice(String action, JSONObject submission) throws IOException, JSONException {
         return request("/voice/" + action, submission, TIMEOUT_MS, true);
+    }
+
+    FollowupResponse followup(String operationId, JSONObject submission) throws IOException, JSONException {
+        if (!operationId.matches("[0-9a-f]{32}")) {
+            throw new IllegalArgumentException("Invalid follow-up operation");
+        }
+        String path = submission == null ? "/followup/" + operationId : "/followup";
+        VoiceResponse result = request(path, submission, TIMEOUT_MS, true);
+        return new FollowupResponse(result.code(), result.body());
     }
 
     Job status(Binding binding) throws IOException, JSONException {
@@ -159,6 +169,9 @@ final class LabApi {
             }
             if (status == HttpURLConnection.HTTP_GONE) {
                 throw new InboxGap();
+            }
+            if (path.startsWith("/followup") && (status == 400 || status == 404 || status == 409)) {
+                return new VoiceResponse(status, null);
             }
             if (readPostResult && (status == 404 || status == 409 || status == 422)) {
                 return new VoiceResponse(status, readJson(connection.getErrorStream()));

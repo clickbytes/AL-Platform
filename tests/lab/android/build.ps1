@@ -43,7 +43,9 @@ $sources = @(
     (Join-Path $PSScriptRoot 'MainActivity.java'),
     (Join-Path $PSScriptRoot 'InboxActivity.java'),
     (Join-Path $PSScriptRoot 'InboxStore.java'),
-    (Join-Path $PSScriptRoot 'VoiceActivity.java')
+    (Join-Path $PSScriptRoot 'VoiceActivity.java'),
+    (Join-Path $PSScriptRoot 'HandoffActivity.java'),
+    (Join-Path $PSScriptRoot 'JobLinkActivity.java')
 )
 
 Invoke-BuildTool (Join-Path $toolDir 'aapt2.exe') link -I $androidJar --manifest $manifest -o $unsigned
