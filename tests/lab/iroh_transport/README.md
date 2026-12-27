@@ -19,6 +19,8 @@ The experiment covers direct retrieval and reconnection on a private link. Inter
 
 ## Read live project state with dumbpipe
 
+For a physical device outside the lab network, use the [paired Android route](paired/README.md). Stock dumbpipe v0.40.4 forwards incoming streams after logging the remote peer ID. Its isolated namespace experiment below relies on the service's own grant. [Upstream TCP handler](https://github.com/n0-computer/dumbpipe/blob/v0.40.4/src/main.rs#L584-L608)
+
 The stream trial uses the stock `listen-tcp` and `connect-tcp` commands to connect one loopback-only status service to one loopback-only client. Use the same WSL lab and private output directory as above.
 
 ```powershell
