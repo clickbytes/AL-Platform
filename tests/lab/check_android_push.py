@@ -206,7 +206,7 @@ def open_link(guest, reference):
 @contextmanager
 def idle_window(guest, args):
     if not args.idle_seconds:
-        yield 0.0
+        yield 0.0, None
         return
     require(guest.shell("cmd", "deviceidle", "get", "deep") == "ACTIVE", "Expected an active fresh guest")
     try:
@@ -216,15 +216,24 @@ def idle_window(guest, args):
         require(guest.shell("cmd", "deviceidle", "get", "deep") == "IDLE", "Guest did not reach deep idle")
         start = time.monotonic()
         observations = []
-        while True:
+        def sample():
+            state = guest.shell("cmd", "deviceidle", "get", "deep")
             elapsed = time.monotonic() - start
-            require(guest.shell("cmd", "deviceidle", "get", "deep") == "IDLE", "Guest left forced idle")
-            observations.append(round(elapsed, 2))
+            observations.append(dict(seconds=round(elapsed, 2), state=state))
             args.report.with_suffix(".idle.json").write_text(json.dumps(observations), encoding="utf-8")
+            require(state in ("IDLE", "IDLE_MAINTENANCE"), "Guest left the deep-idle cycle: " + state)
+            return elapsed, state
+
+        while True:
+            elapsed, state = sample()
             if elapsed >= args.idle_seconds:
                 break
             time.sleep(min(60, args.idle_seconds - elapsed))
-        yield elapsed
+        if args.step_maintenance:
+            guest.shell("cmd", "deviceidle", "step", "deep")
+            elapsed, state = sample()
+            require(state == "IDLE_MAINTENANCE", "Guest did not enter the requested maintenance window")
+        yield elapsed, state
     finally:
         _require_identity(guest, args.avd)
         guest.shell("dumpsys", "deviceidle", "unforce")
@@ -273,7 +282,7 @@ def exercise(guest, args, bridge, worker, server, admit):
         guest.shell("input", "keyevent", "KEYCODE_HOME")
         guest.verify_home()
         baseline = muted_keys(guest) if args.muted else None
-        with idle_window(guest, args) as idle_seconds:
+        with idle_window(guest, args) as (idle_seconds, admission_state):
             admit.set()
             require(worker.started.wait(25), "No observed job start")
             result = bridge.future.result(timeout=45)
@@ -286,9 +295,11 @@ def exercise(guest, args, bridge, worker, server, admit):
             if args.muted:
                 return check_muted_result(guest, args, bridge, worker, server, event, baseline, original)
             observed = await_message(guest, MESSAGE, 35)
+            observation_state = None
             if args.idle_seconds:
-                require(guest.shell("cmd", "deviceidle", "get", "deep") == "IDLE",
-                        "Could not attribute notification observation to deep idle")
+                observation_state = guest.shell("cmd", "deviceidle", "get", "deep")
+                require(observation_state in ("IDLE", "IDLE_MAINTENANCE"),
+                        "Could not attribute notification observation to deep idle: " + observation_state)
             observed_ms = round((time.monotonic() - before) * 1000) if observed else None
         if not observed:
             require(args.idle_seconds and await_message(guest, MESSAGE, 40), "Notification did not recover")
@@ -318,7 +329,10 @@ def exercise(guest, args, bridge, worker, server, admit):
                     source="Ubuntu HAPI child", childExit=23, childStarts=1,
                     postedAlerts=2, detectionMs=observed_ms if observed else latency,
                     idleSecondsBeforeJob=round(idle_seconds, 2),
-                    observedWhileIdle=observed if args.idle_seconds else None,
+                    observedWhileIdle=(observed and observation_state == "IDLE") if args.idle_seconds else None,
+                    observedBeforeWake=observed if args.idle_seconds else None,
+                    stateAtJobAdmission=admission_state, sampledBeforeWake=observation_state,
+                    maintenanceStepRequested=args.step_maintenance,
                     firstTap="correct job", secondTap="access denied",
                     wrongLinkLookupCount=0, sha=bridge.target["sha"])
     finally:
@@ -349,7 +363,11 @@ def main():
                         help="Also open the recorded completion from the project inbox while notifications are muted")
     parser.add_argument("--idle-seconds", type=int, choices=(0, 2, 3600), default=0,
                         help="Hold the emulated phone in verified deep idle before starting the job")
+    parser.add_argument("--step-maintenance", action="store_true",
+                        help="Advance the disposable guest into a verified maintenance window before admission")
     args = parser.parse_args()
+    if args.step_maintenance and not args.idle_seconds:
+        parser.error("--step-maintenance requires a positive --idle-seconds")
     if args.job_feed and not args.muted:
         parser.error("Use --job-feed with --muted")
     if args.muted and args.idle_seconds:
