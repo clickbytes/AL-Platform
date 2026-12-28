@@ -37,8 +37,10 @@ class Fixture:
         git(self.candidate, "worktree", "add", "--quiet", "--detach", str(self.testing), self.sha)
         git(self.candidate, "worktree", "add", "--quiet", "--detach", str(self.reviewing), self.sha)
 
-    def coordinator(self):
-        return Coordinator(self.base, self.candidate, self.testing, self.reviewing, self.sha)
+    def coordinator(self, *, max_starts=None):
+        return Coordinator(
+            self.base, self.candidate, self.testing, self.reviewing, self.sha, max_starts=max_starts,
+        )
 
     def starts(self, role):
         ledger = self.base / f"{role}.jsonl"
@@ -76,12 +78,14 @@ class ReviewGateTest(unittest.TestCase):
     def test_waits_until_tests_finish_then_reviews_once_across_duplicate_requests_and_reopen(self):
         with trial() as fixture, ThreadPoolExecutor(max_workers=2) as workers:
             coordinator = fixture.coordinator()
+            self.assertEqual(coordinator.plan(), {"maxStarts": 2, "maxConcurrent": 1, "remainingStarts": 2})
             release_tests = fixture.base / "release-tests"
             release_review = fixture.base / "release-review"
             try:
                 testing = workers.submit(coordinator.test, 0, release_tests)
                 fixture.wait_for_start("test")
                 self.assertEqual(coordinator.review(), "waiting-for-tests")
+                self.assertEqual(coordinator.plan()["remainingStarts"], 1)
                 self.assertEqual(fixture.starts("review"), [])
                 release_tests.touch()
                 self.assertEqual(testing.result(timeout=10), 0)
@@ -99,10 +103,12 @@ class ReviewGateTest(unittest.TestCase):
                 self.assertEqual(next(iter(finished)).result(), "already-reserved")
                 reopened = fixture.coordinator()
                 self.assertEqual(reopened.review(), "already-reserved")
+                self.assertEqual(reopened.plan()["remainingStarts"], 0)
                 release_review.touch()
                 self.assertCountEqual([request.result(timeout=10) for request in pending],
                                       ["already-reserved", "reviewed"])
                 self.assertEqual(fixture.coordinator().review(), "already-finished")
+                self.assertEqual(fixture.coordinator().plan()["remainingStarts"], 0)
             finally:
                 release_tests.touch()
                 release_review.touch()
@@ -113,6 +119,40 @@ class ReviewGateTest(unittest.TestCase):
                              ("test", fixture.sha, str(fixture.testing.resolve())))
             self.assertEqual((reviewing["role"], reviewing["sha"], reviewing["path"]),
                              ("review", fixture.sha, str(fixture.reviewing.resolve())))
+
+    def test_one_start_budget_leaves_passed_tests_without_review_across_reopen(self):
+        with trial() as fixture:
+            coordinator = fixture.coordinator(max_starts=1)
+            self.assertEqual(coordinator.plan(), {"maxStarts": 1, "maxConcurrent": 1, "remainingStarts": 1})
+            self.assertEqual(coordinator.test(0), 0)
+            with self.assertRaisesRegex(ValueError, "test already claimed"):
+                fixture.coordinator().test(0)
+            with self.assertRaisesRegex(ValueError, "different start budget"):
+                fixture.coordinator(max_starts=2)
+            reopened = fixture.coordinator(max_starts=1)
+            self.assertEqual(reopened.plan(), {"maxStarts": 1, "maxConcurrent": 1, "remainingStarts": 0})
+            self.assertEqual(reopened.review(), "budget-exhausted")
+            self.assertEqual(fixture.coordinator().review(), "budget-exhausted")
+            self.assertEqual(len(fixture.starts("test")), 1)
+            self.assertEqual(fixture.starts("review"), [])
+
+    def test_zero_budget_never_reserves_a_worker(self):
+        with trial() as fixture:
+            fixture.coordinator(max_starts=0)
+            reopened = fixture.coordinator()
+            self.assertEqual(reopened.review(), "budget-exhausted")
+            with self.assertRaisesRegex(ValueError, "start budget exhausted"):
+                reopened.test(0)
+            self.assertEqual(reopened.plan(), {"maxStarts": 0, "maxConcurrent": 1, "remainingStarts": 0})
+            self.assertEqual(fixture.starts("test"), [])
+            self.assertEqual(fixture.starts("review"), [])
+
+    def test_invalid_budget_is_rejected_before_an_attempt_is_created(self):
+        with trial() as fixture:
+            for value in (-1, 3, 1.0, True, "1"):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "integer from 0 to 2"):
+                    fixture.coordinator(max_starts=value)
+            self.assertFalse((fixture.base / "review.db").exists())
 
     def test_failed_tests_do_not_start_review(self):
         with trial() as fixture:
@@ -191,7 +231,9 @@ if Coordinator(*sys.argv[1:]).reserve_review() == "reserved":
                 cwd=Path(__file__).resolve().parent, timeout=15, capture_output=True,
             )
             self.assertEqual(crashed.returncode, 41)
-            self.assertEqual(fixture.coordinator().review(), "already-reserved")
+            reopened = fixture.coordinator()
+            self.assertEqual(reopened.review(), "already-reserved")
+            self.assertEqual(reopened.plan()["remainingStarts"], 0)
             self.assertEqual(fixture.starts("review"), [])
 
 
